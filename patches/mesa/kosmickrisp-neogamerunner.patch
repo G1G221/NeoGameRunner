@@ -1,0 +1,178 @@
+diff --git a/src/kosmickrisp/bridge/mtl_encoder.h b/src/kosmickrisp/bridge/mtl_encoder.h
+index 9d215bc6..6eafc6ae 100644
+--- a/src/kosmickrisp/bridge/mtl_encoder.h
++++ b/src/kosmickrisp/bridge/mtl_encoder.h
+@@ -107,6 +107,8 @@ void mtl_set_front_face_winding(mtl_render_encoder *encoder,
+ 
+ void mtl_set_cull_mode(mtl_render_encoder *encoder, enum mtl_cull_mode mode);
+ 
++void mtl_set_triangle_fill_mode(mtl_render_encoder *encoder, int lines);
++
+ void mtl_set_visibility_result_mode(mtl_render_encoder *encoder,
+                                     enum mtl_visibility_result_mode mode,
+                                     size_t offset);
+diff --git a/src/kosmickrisp/bridge/mtl_encoder.m b/src/kosmickrisp/bridge/mtl_encoder.m
+index 82a51084..95b3d96e 100644
+--- a/src/kosmickrisp/bridge/mtl_encoder.m
++++ b/src/kosmickrisp/bridge/mtl_encoder.m
+@@ -383,6 +383,16 @@
+    }
+ }
+ 
++void
++mtl_set_triangle_fill_mode(mtl_render_encoder *encoder, int lines)
++{
++   @autoreleasepool {
++      id<MTL4RenderCommandEncoder> enc = (id<MTL4RenderCommandEncoder>)encoder;
++      [enc setTriangleFillMode:lines ? MTLTriangleFillModeLines
++                                     : MTLTriangleFillModeFill];
++   }
++}
++
+ void
+ mtl_set_visibility_result_mode(mtl_render_encoder *encoder,
+                                enum mtl_visibility_result_mode mode,
+diff --git a/src/kosmickrisp/bridge/stubs/mtl_encoder.c b/src/kosmickrisp/bridge/stubs/mtl_encoder.c
+index 474f28ae..682f21a2 100644
+--- a/src/kosmickrisp/bridge/stubs/mtl_encoder.c
++++ b/src/kosmickrisp/bridge/stubs/mtl_encoder.c
+@@ -194,6 +194,11 @@ mtl_set_cull_mode(mtl_render_encoder *encoder, enum mtl_cull_mode mode)
+ {
+ }
+ 
++void
++mtl_set_triangle_fill_mode(mtl_render_encoder *encoder, int lines)
++{
++}
++
+ void
+ mtl_set_visibility_result_mode(mtl_render_encoder *encoder,
+                                enum mtl_visibility_result_mode mode,
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index 011ce25c..02b027f9 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -1441,6 +1441,10 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+       }
+    }
+ 
++   if (IS_DIRTY(RS_POLYGON_MODE))
++      mtl_set_triangle_fill_mode(enc,
++                                 dyn->rs.polygon_mode == VK_POLYGON_MODE_LINE);
++
+    /* We enable raster discard by setting scissor to size (0, 0) */
+    if (!(dyn->rs.rasterizer_discard_enable || gfx->is_cull_front_and_back) &&
+        (IS_DIRTY(VP_VIEWPORT_COUNT) || IS_DIRTY(VP_VIEWPORTS) ||
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 356c7487..5584cbe5 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -314,6 +314,15 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+       dev->has_queue = true;
+    }
+ 
++   struct vk_pipeline_cache_create_info cache_info = {
++      .weak_ref = true,
++   };
++   dev->vk.mem_cache = vk_pipeline_cache_create(&dev->vk, &cache_info, NULL);
++   if (dev->vk.mem_cache == NULL) {
++      result = VK_ERROR_OUT_OF_HOST_MEMORY;
++      goto fail_mem_cache;
++   }
++
+    result = kk_device_init_meta(dev);
+    if (result != VK_SUCCESS)
+       goto fail_mem_cache;
+@@ -347,6 +356,10 @@ fail_query_table:
+ fail_meta:
+    kk_device_finish_meta(dev);
+ fail_mem_cache:
++   if (dev->vk.mem_cache) {
++      vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
++      dev->vk.mem_cache = NULL;
++   }
+    if (dev->has_queue) {
+       kk_queue_finish(dev, &dev->queue);
+       dev->has_queue = false;
+@@ -380,6 +393,8 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+    /* Meta first since it may destroy Vulkan objects */
+    kk_device_finish_meta(dev);
+    kk_device_finish_lib(dev);
++   if (dev->vk.mem_cache)
++      vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
+    kk_query_table_finish(dev, &dev->occlusion_queries);
+    kk_destroy_sampler_heap(dev, &dev->samplers);
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+index a6e4a1ca..3b88a67a 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -228,6 +228,7 @@ kk_get_device_features(
+       /* Vulkan 1.0 */
+       .alphaToOne = true,
+       .depthBiasClamp = true,
++      .fillModeNonSolid = true,
+       .depthBounds = kk_gpu_supports_depth_bounds(info) ||
+                      instance->drirc.misc.fake_depth_bounds,
+       .depthClamp = true,
+@@ -989,6 +990,20 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
+    memcpy(pdev->vk.properties.shaderBinaryUUID, blake3, VK_UUID_SIZE);
+ }
+ 
++static void
++kk_physical_device_init_disk_cache(struct kk_physical_device *pdev)
++{
++#ifdef ENABLE_SHADER_CACHE
++   struct kk_instance *instance = kk_physical_device_instance(pdev);
++   char timestamp[2 * VK_UUID_SIZE + 1];
++   for (unsigned i = 0; i < VK_UUID_SIZE; i++)
++      snprintf(timestamp + 2 * i, 3, "%02x", instance->driver_build_sha[i]);
++   const uint64_t driver_flags =
++      instance->drirc.misc.position_always_invariant ? 1 : 0;
++   pdev->vk.disk_cache = disk_cache_create("kosmickrisp", timestamp, driver_flags);
++#endif
++}
++
+ static void
+ kk_physical_device_free_disk_cache(struct kk_physical_device *pdev)
+ {
+@@ -1200,6 +1215,7 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
+       goto fail_mtl_dev;
+ 
+    kk_physical_device_init_pipeline_cache(pdev);
++   kk_physical_device_init_disk_cache(pdev);
+ 
+    uint64_t sysmem_size_B = kk_get_sysmem_heap_size(pdev);
+    if (sysmem_size_B == 0) {
+@@ -1251,6 +1267,7 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
+    return VK_SUCCESS;
+ 
+ fail_disk_cache:
++   kk_physical_device_free_disk_cache(pdev);
+    vk_physical_device_finish(&pdev->vk);
+ fail_mtl_dev:
+    mtl_release(pdev->mtl_dev_handle);
+diff --git a/src/vulkan/wsi/wsi_common_metal.c b/src/vulkan/wsi/wsi_common_metal.c
+index b1e3f2ec..b0cd2751 100644
+--- a/src/vulkan/wsi/wsi_common_metal.c
++++ b/src/vulkan/wsi/wsi_common_metal.c
+@@ -1,3 +1,4 @@
++#include <stdlib.h>
+ /*
+  * Copyright 2024 Autodesk, Inc.
+  *
+@@ -899,7 +900,13 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+     * be blitting to the drawable, which means rendering, we can
+     * set the framebuffer only usage.
+     */
+-   const bool layer_opaque = opaque_composition && wsi_device->sw;
++   /* Local change: allow an opaque layer on hardware drivers so macOS can
++    * present directly to the display. MESA_WSI_METAL_NONOPAQUE=1 restores
++    * the upstream behaviour. */
++   const char *nonopaque_env = getenv("MESA_WSI_METAL_NONOPAQUE");
++   const bool force_nonopaque = nonopaque_env && nonopaque_env[0] == '1';
++   const bool layer_opaque = opaque_composition &&
++                             (wsi_device->sw || !force_nonopaque);
+    const bool framebuffer_only = !wsi_device->sw;
+ 
+    VkResult result = wsi_metal_layer_configure(metal_surface->pLayer,

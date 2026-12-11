@@ -1,0 +1,92 @@
+#!/bin/bash
+# Real Windows Steam in CrossOver, with NeoGameRunner's graphics.
+here=$(cd "$(dirname "$0")" && pwd)
+CX="/Applications/CrossOver Preview.app/Contents/SharedSupport/CrossOver" BOTTLE=NeoGameRunner BOTTLES="$HOME/Library/Application Support/CrossOver/Bottles"
+[ -f "$here/settings" ] && . "$here/settings" && CX=$NEO_CROSSOVER BOTTLE=$NEO_BOTTLE BOTTLES=$NEO_BOTTLES
+B=$BOTTLES/$BOTTLE; SP="$B/drive_c/Program Files (x86)/Steam"; S='C:\Program Files (x86)\Steam\Steam.exe'
+copy=${here%/*}/crossover
+log=$HOME/Library/Logs/NeoGameRunner-CrossOver.log
+TF="$SP/steamapps/common/Team Fortress 2/tf"
+die() { echo "error: $*" >&2; exit 1; }
+wine() { "$CX/bin/wine" --bottle "$BOTTLE" "$@"; }
+# Only this bottle: its Wine server runs from our copy of CrossOver
+steam_open() { pgrep -f "^$copy/bin/wineserver" >/dev/null && pgrep -f '^C:.*[Ss]team\.exe' >/dev/null; }
+screen() { osascript -l JavaScript -e 'ObjC.import("AppKit"); var f=$.NSScreen.screens.objectAtIndex(0).frame.size; Math.round(f.width)+" "+Math.round(f.height)' 2>/dev/null || echo 1408 881; }
+
+prepare() {   # settings that can only be written while Steam is closed
+  local wh cs u
+  wh=$(screen); cs=$wh; [ -z "$mode" ] || cs="${mode/x/ }"
+  for u in "$SP"/userdata/[1-9]*/; do
+    [ -d "$u" ] || continue
+    python3 "$here/steamsettings.py" overlay "${u}config/localconfig.vdf"
+    python3 "$here/steamsettings.py" options "${u}config/localconfig.vdf" 440 "-windowed -noborder -w ${wh% *} -h ${wh#* }"
+    python3 "$here/steamsettings.py" options "${u}config/localconfig.vdf" 730 "-windowed -noborder -w ${cs% *} -h ${cs#* }"
+    python3 "$here/cs2video.py" "${u}730/local/cfg/cs2_video.txt" $cs
+  done
+}
+start_steam() {   # waits until Steam has signed in
+  steam_open && return
+  prepare
+  local c="$SP/logs/connection_log.txt" try i n hung
+  for try in 1 2 3; do
+    n=$(wc -l < "$c" 2>/dev/null || echo 0); hung=
+    wine --cx-app "$S" -silent >> "$log" 2>&1 &
+    for i in $(seq 1 90); do
+      sleep 2
+      tail -n +$((n + 1)) "$c" 2>/dev/null | grep -q "LogOnResponse() : .*'OK'" && { sleep 20; return; }
+      # Steam's window sometimes hangs while starting, with one or two helpers instead of four or more: start over
+      [ $i -ge 18 ] && [ "$(pgrep -f '^C:.*steamwebhelper' | wc -l)" -lt 3 ] && { hung=1; break; }
+    done
+    [ -n "$hung" ] || return
+    echo "Steam hung while starting, trying again"
+    WINEPREFIX="$B" "$copy/bin/wineserver-arm64" -k 2>/dev/null; sleep 4
+  done
+}
+play() {   # play <appid> <w> <h>
+  wine --cx-app "$S" -silent -applaunch $1 -windowed -noborder -w $2 -h $3 >> "$log" 2>&1
+}
+# CS2_EXTERNAL_MODE=1152x864: that mode on an external main screen until CS2 quits
+mode=${CS2_EXTERNAL_MODE:-}
+[[ -z $mode || $mode =~ ^[0-9]+x[0-9]+$ ]] || die "CS2_EXTERNAL_MODE looks like 1152x864"
+if [ -n "$mode" ] && [ "$(osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); $.CGDisplayIsBuiltin($.CGMainDisplayID())?1:0' 2>/dev/null)" != 0 ]; then mode=; fi
+
+case ${1:-} in
+  install-steam)
+    [ -f "${2:-}" ] || die "usage: neogamerunner install-steam ~/Downloads/SteamSetup.exe"
+    wine --cx-app "$(cd "$(dirname "$2")" && pwd)/$(basename "$2")" ;;
+  steam|cs2|tf2)
+    [ -f "$SP/Steam.exe" ] || [ -f "$SP/steam.exe" ] || die "Steam isn't installed in the bottle yet: neogamerunner install-steam ~/Downloads/SteamSetup.exe"
+    if [ $1 = steam ]; then
+      steam_open || prepare
+      nohup "$CX/bin/wine" --bottle "$BOTTLE" --cx-app "$S" >> "$log" 2>&1 </dev/null &
+      echo "Steam is starting, it can take a minute."
+    else
+      echo "Starting Steam, then the game. It can take two minutes."
+      start_steam
+      set -- $1 $(screen)
+      if [ $1 = cs2 ]; then
+        if [ -n "$mode" ]; then nohup "$here/gamescreen" ${mode/x/ } >/dev/null 2>&1 & set -- cs2 ${mode/x/ }; fi
+        play 730 $2 $3
+      else play 440 $2 $3; fi
+    fi ;;
+  quit) wine --cx-app "$S" -shutdown >> "$log" 2>&1 ;;
+  tf2-fix)
+    [ -d "$TF/cfg" ] || die "TF2 isn't installed in the bottle yet"
+    f=$TF/cfg/autoexec.cfg
+    if grep -qs '^engine_no_focus_sleep' "$f"; then echo "autoexec.cfg already has engine_no_focus_sleep"
+    else printf '\n// Stops TF2 slowing to 5 fps when Wine reports its window as inactive\nengine_no_focus_sleep 0\n' >> "$f"; echo "added engine_no_focus_sleep 0 to autoexec.cfg"; fi
+    [ "${2:-}" != --friends ] || python3 "$here/tf2friends.py" "$TF" ;;
+  tf2-unfix)
+    rm -rf "$TF/custom/neogame_menu"; echo "the friends list is back in TF2's menu" ;;
+  test) wine "${@:2}" ;;
+  *) cat <<H
+neogamerunner install-steam <SteamSetup.exe>   install Windows Steam into the bottle (once)
+neogamerunner steam                            open Steam
+neogamerunner cs2 | tf2                        open Steam and start the game, sized to the screen
+neogamerunner tf2-fix [--friends]              stop TF2 dropping to 5 fps in menus and console
+neogamerunner tf2-unfix                        put TF2's friends list back
+neogamerunner quit                             close Steam
+Log: $log
+H
+  ;;
+esac

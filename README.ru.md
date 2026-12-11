@@ -1,0 +1,135 @@
+# NeoGameRunner
+
+**Игры для Windows на MacBook Neo, без Rosetta.** [English](README.md)
+
+NeoGameRunner добавляет в CrossOver Preview (ARM64) на Apple Silicon более быструю графику:
+
+| Игра использует | Путь | Что мы изменили |
+|---|---|---|
+| Direct3D 9 | DXVK → KosmicKrisp → Metal | DXVK собирает шейдеры в фоне и показывает прогресс. KosmicKrisp (Vulkan-драйвер из Mesa) получил каркасный режим, который нужен DXVK, кэш шейдеров на диске и прямой вывод на экран (Direct) |
+| Direct3D 10, 11 | DXMT → Metal 4 | наш слой переводит DXMT 0.81 на Metal 4 и освобождает память шейдеров: в CS2 было 7,1 ГБ, стало 5,3 ГБ |
+
+Это не готовая программа, а набор патчей, скриптов сборки и запуска. Проверено на **одном** маке: MacBook Neo, A18 Pro, 8 ГБ, macOS 27.2, CrossOver Preview 27.0.0.41073. На других маках и сборках может не заработать.
+
+## Выбери вариант
+
+| | **A. NotProton** | **B. CrossOver** |
+|---|---|---|
+| Steam | обычный Steam для Mac | Steam для Windows внутри CrossOver |
+| Память | легче | Steam для Windows занимает до 3 ГБ сверху |
+| Одиночные игры | **лучший выбор** | работает |
+| CS2, TF2 и другие серверы с VAC | **не работает** | CS2 у нас работает, [но есть риск](#vac-прочитай-сначала) |
+| Нужно | [NotProton](https://github.com/NotProtonNot/NotProton) + CrossOver Preview | CrossOver Preview |
+
+Можно поставить оба.
+
+### VAC: прочитай сначала
+
+- **Вариант A на серверы с VAC не пускает никогда.** NotProton меняет библиотеку Steam в памяти, поэтому VAC отказывает. Никакая настройка это не исправит.
+- **Вариант B — настоящий Steam для Windows.** CS2 на серверах с VAC у нас работала. Но наши DXVK и DXMT — изменённые графические библиотеки, и никто не может обещать, как к ним отнесётся VAC. **Играешь на свой риск, вплоть до бана.** Без этого риска играй в обычной бутылке CrossOver без NeoGameRunner.
+- Проект ничего не скрывает от VAC и не помогает его обходить.
+
+## Установка
+
+Нужно около 10 ГБ свободного места и час времени, в основном на ожидание.
+
+**1. CrossOver Preview.** Скачай сборку ARM64 в Preview Center у CodeWeavers ([что это](https://www.codeweavers.com/blog/mjohnson/2026/7/31/crossover-preview-the-right-to-bear-arm64-on-mac)) и положи в «Программы». Лицензия нужна своя, CrossOver сюда не входит.
+
+**2. Инструменты.** Поставь [Homebrew](https://brew.sh), потом в Терминале:
+
+```bash
+brew install bison cmake glslang libclc llvm meson mingw-w64 ninja pkgconf python@3.15 spirv-headers spirv-llvm-translator spirv-tools vulkan-headers vulkan-loader
+```
+
+Не удаляй их потом: драйверу во время игры нужен `spirv-tools`.
+
+**3. Этот проект.** Нажми вверху **Code → Download ZIP** и распакуй, или:
+
+```bash
+git clone https://github.com/G1G221/NeoGameRunner.git
+```
+
+**4. Сборка.** В папке проекта:
+
+```bash
+./scripts/build.sh
+```
+
+Дальше вариант A или B.
+
+### A. NotProton
+
+1. Поставь [NotProton](https://github.com/NotProtonNot/NotProton/releases), выбери в нём CrossOver Preview (FEX) и один раз запусти любую игру.
+2. Закрой игры и выполни:
+
+   ```bash
+   ./scripts/install-notproton.sh
+   ```
+3. Перезапусти Steam. В игре открой **Свойства → Совместимость** и выбери **NeoGameRunner (Auto — FEX)**: графика подберётся сама. Для Metal 4 выбери **NeoGameRunner (DXMT Metal 4 — FEX)**.
+
+Ещё команды: `./notproton/neogamectl list` покажет игры и их графику, `scan <appid>` — почему выбрана такая, `set <appid> dxvk` — выбрать вручную.
+
+### B. CrossOver
+
+1. Выполни:
+
+   ```bash
+   ./scripts/install-crossover.sh
+   ```
+
+   Скрипт сделает отдельную копию CrossOver (места почти не займёт) и бутылку NeoGameRunner. CrossOver в «Программах» не меняется.
+2. Скачай Steam **для Windows** (`SteamSetup.exe`) с [сайта Steam](https://store.steampowered.com/about/) и установи:
+
+   ```bash
+   ~/Library/Application\ Support/NeoGameRunner/bin/neogamerunner install-steam ~/Downloads/SteamSetup.exe
+   ```
+3. Открой Steam, войди и поставь игры:
+
+   ```bash
+   ~/Library/Application\ Support/NeoGameRunner/bin/neogamerunner steam
+   ```
+4. Дальше в этой же команде пиши `steam`, `cs2` или `tf2`.
+
+Всегда запускай Steam этой командой. Из окна самого CrossOver его веб-часть падает по кругу.
+
+## Проблемы и решения
+
+| Проблема | Решение |
+|---|---|
+| TF2: 5 fps в меню или консоли | `neogamerunner tf2-fix` (ставит `engine_no_focus_sleep 0`) |
+| TF2: в меню всё ещё медленно | `neogamerunner tf2-fix --friends` прячет список друзей в меню. **Пока не подтверждено.** Вернуть: `tf2-unfix` |
+| CS2: чёрный или обрезанный полный экран | запускай `neogamerunner cs2`: окно без рамки по размеру экрана |
+| CS2 тормозит на внешнем мониторе | `CS2_EXTERNAL_MODE=1152x864 neogamerunner cs2` (режим, который есть у монитора) |
+| Странная мышь | установщик выключает в бутылке ускорение мыши Windows, а `steam`, `cs2` и `tf2` выключают оверлей Steam. Не включай его обратно |
+| Игра не видит KosmicKrisp | закрой Vulkan Configurator: пока он открыт, действуют его настройки |
+| Чёрные пятна на Metal 4 | `DXMT_METAL4_SAFE=1` (медленнее); `DXMT_METAL4=0` возвращает Metal 3 |
+
+Не удаляй кэш шейдеров: без него игры будут дёргаться, пока всё не соберётся заново.
+
+## Замеры на нашем маке
+
+По одному прогону, это не бенчмарк.
+
+| Игра | Путь | FPS |
+|---|---|---|
+| S.T.A.L.K.E.R.: Тень Чернобыля | A, DXVK | около 110 при загрузке сейва |
+| Call of Duty: Black Ops | A, DXVK | 65–113 в первую минуту |
+| Call of Duty: Black Ops II | A, DXMT | 60 |
+| Counter-Strike 2, с ботами | A, DXMT Metal 4 | 57–60 (vsync) |
+| Team Fortress 2 | B, DXVK | 80–90 |
+
+## Удаление
+
+```bash
+./scripts/uninstall.sh notproton
+```
+
+```bash
+./scripts/uninstall.sh crossover
+```
+
+Бутылка CrossOver со Steam и играми остаётся.
+
+## Лицензия
+
+Наши скрипты и код — [MIT](LICENSE). Патчи остаются под лицензиями тех проектов, которые они меняют, см. [THIRD_PARTY.md](THIRD_PARTY.md). Проект не связан с Apple, Valve, CodeWeavers, NotProton, Mesa, DXVK и DXMT.

@@ -1,0 +1,1059 @@
+#!/usr/bin/env python3
+"""neogamectl: picks the graphics route (Windows API -> Metal) for each game under NotProton + FEX (no Rosetta)."""
+import os, sys, re, json, glob, struct, shutil, shlex, signal, subprocess, time, uuid
+from pathlib import Path
+
+HOME = Path.home()
+ROOT = Path(__file__).resolve().parent
+CACHE = HOME / "Library/Caches/NeoGameCache"
+STEAM = Path(os.environ.get("NEO_STEAM") or HOME / "Library/Application Support/Steam")
+APPS = STEAM / "steamapps"
+NP = Path(os.environ.get("NEO_NOTPROTON") or HOME / "Library/Application Support/notproton")
+TOOL = STEAM / "compatibilitytools.d/notproton-fex-41073"
+EXT = Path(os.environ.get("NEO_HOME") or HOME / "Library/Application Support/NeoGameRunner")   # profiles, and prefixes of games that are not from Steam
+BUILD = "27.0.0.41073-fex"
+MEM_MB = 4608                                              # video memory the game is told about (8 GB Mac)
+LAYERS = ("dxvk", "dxmt", "dx12", "vulkan", "metal")
+
+# Backends. "variants": NotProton runner variants; a missing one means the backend isn't built here.
+BACKENDS = {
+    "dxvk":     dict(gfx="dxvk", text="DX9/10/11 -> Vulkan (DXVK async) -> KosmicKrisp -> Metal"),
+    "dxmt":     dict(gfx="dxmt", text="DX10/11 -> Metal (DXMT)"),
+    "dxmt4":    dict(gfx="dxmt", text="DX10/11 -> Metal 4 (DXMT 0.81, experimental)"),
+    "vulkan":   dict(gfx="dxvk", text="Vulkan -> KosmicKrisp -> Metal"),
+    "dxvk64":   dict(gfx="dxvk", plugins=["NOTPROTON_NEO_DXVK64"], bits=64, text="64-bit DX9 -> DXVK async -> KosmicKrisp -> Metal"),
+    "wined3d":  dict(gfx="wined3d", text="Wine's own DX1-11 -> OpenGL"),
+    "opengl":   dict(gfx="dxvk", text="OpenGL -> Apple OpenGL"),
+    "ddraw":    dict(gfx="dxvk", variants=["neo-ddraw"], text="DirectDraw (2D) -> cnc-ddraw -> DXVK -> Metal"),
+    "d3d8":     dict(gfx="dxvk", variants=["neo-d3d8"], text="DX8 -> d3d8to9 -> DXVK -> Metal"),
+    "dx12":     dict(gfx="dxvk", text="DX12 -> CrossOver's vkd3d -> Vulkan -> KosmicKrisp -> Metal"),
+    "vkd3d":    dict(gfx="dxvk", plugins=["NOTPROTON_NEO_VKD3D"], bits=64, text="DX12 -> vkd3d-proton -> KosmicKrisp -> Metal"),
+    "zink":     dict(gfx="dxvk", variants=["neo-zink"], env={"NOTPROTON_ENV_GALLIUM_DRIVER": "zink"}, text="OpenGL -> Zink -> KosmicKrisp -> Metal"),
+    "d9mt":     dict(gfx="dxvk", variants=["neo-d9mt"], text="DX9 -> Metal (D9MT)"),
+    "dgvoodoo": dict(gfx="dxmt", variants=["neo-dgvoodoo"], bits=32, text="DX1-8 -> dgVoodoo 2 -> DXMT -> Metal"),
+}
+# What to use for each API, best first; the first one that is installed wins.
+ROUTES = {
+    "d3d12": ["dx12"], "d3d11": ["dxmt", "dxvk"], "d3d10": ["dxmt", "dxvk"],
+    "d3d9": ["dxvk64", "dxvk"], "d3d8": ["d3d8", "wined3d"], "d3d7": ["wined3d"], "ddraw": ["ddraw", "wined3d"],
+    "vulkan": ["vulkan"], "opengl": ["opengl"], "unknown": ["dxvk"],
+}
+# Checked on this Mac. A profile written by `neogamectl set` wins over these.
+PRESETS = {
+    "202970": dict(name="Call of Duty: Black Ops II", api="d3d11", backend="dxmt",
+                   env={"DXMT_ASYNC_PSO": "1", "NOTPROTON_RETINA_DPI": "0"}),
+    "42700":  dict(name="Call of Duty: Black Ops", api="d3d9", backend="dxvk", env={"NOTPROTON_RETINA_DPI": "0"}),
+    "4500":   dict(name="S.T.A.L.K.E.R.: Shadow of Chernobyl", api="d3d9", backend="dxvk", exe="bin/XR_3DA.exe",
+                   env={"NOTPROTON_RETINA_DPI": "0"}, dxvk={"d3d9.evictManagedOnUnlock": "True"}),
+    "223710": dict(name="Cry of Fear", api="opengl", backend="opengl", exe="cof.exe",
+                   args=["-basedir", "cryoffear", "-game", "cryoffear"]),
+    "6860":   dict(name="Hitman: Blood Money", api="d3d9", backend="dxvk", exe="HitmanBloodMoney.exe"),
+    "246900": dict(name="Viscera Cleanup Detail", api="d3d9", backend="dxvk", exe="Binaries/Win32/UDK.exe"),
+}
+CSGO = dict(name="Counter-Strike: Global Offensive", api="d3d9", exe="csgo.exe",
+            args="-novid -nojoy -d3d9ex +mat_dxlevel 95 +mat_queue_mode 2".split())
+
+
+def die(msg):
+    print("neogamectl: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+
+# ---------- PE scanner ----------
+API_DLLS = {"d3d12": "d3d12", "d3d11": "d3d11", "d3d10": "d3d10", "d3d10_1": "d3d10", "d3d10core": "d3d10",
+            "d3d9": "d3d9", "d3d8": "d3d8", "ddraw": "ddraw", "vulkan-1": "vulkan", "opengl32": "opengl"}
+# A newer API wins; ddraw is last because many newer games import it only to ask for the video memory size.
+ORDER = ["d3d12", "d3d11", "vulkan", "d3d10", "d3d9", "d3d8", "opengl", "ddraw"]
+
+
+# IDirect3D, 2, 3, 7 and the HAL device: the DirectDraw game draws in 3D
+D3D7_IIDS = [uuid.UUID(g).bytes_le for g in (
+    "3BBA0080-2421-11CF-A31A-00AA00B93356", "6AAE1EC1-662A-11D0-889D-00AA00BBB76A", "BB223240-E72B-11D0-A9B4-00AA00C0993E",
+    "F5049E77-4861-11D2-A407-00A0C90629A8", "84E63DE0-46AA-11CF-816F-0000C020156E")]
+
+
+def pe_scan(path):
+    """-> dict(bits, imports, delay, dotnet, strings) ; None if it isn't a PE file."""
+    try:
+        d = Path(path).read_bytes()
+        if d[:2] != b"MZ":
+            return None
+        pe = struct.unpack_from("<I", d, 0x3C)[0]
+        if d[pe:pe + 4] != b"PE\0\0":
+            return None
+        mach, nsec = struct.unpack_from("<HH", d, pe + 4)
+        optsz = struct.unpack_from("<H", d, pe + 20)[0]
+        opt = pe + 24
+        plus = struct.unpack_from("<H", d, opt)[0] == 0x20B
+        dirs = opt + (112 if plus else 96)
+        secs = [struct.unpack_from("<IIII", d, opt + optsz + 40 * i + 8) for i in range(nsec)]
+        base = struct.unpack_from("<Q" if plus else "<I", d, opt + (24 if plus else 28))[0]
+    except (OSError, struct.error, IndexError):
+        return None
+
+    def off(rva):
+        for vs, va, rs, ro in secs:
+            if va <= rva < va + max(vs, rs) and rva - va < rs:
+                return ro + rva - va
+        return None
+
+    def cstr(rva):
+        o = off(rva)
+        if o is None:
+            return ""
+        return d[o:d.find(b"\0", o, o + 260)].decode("latin1").lower()
+
+    def table(idx, size, name_at, va_based=False):
+        out = []
+        try:
+            rva = struct.unpack_from("<I", d, dirs + 8 * idx)[0]
+            o = off(rva) if rva else None
+            while o is not None and len(out) < 512:
+                rec = d[o:o + size]
+                if len(rec) < size or not any(rec):
+                    break
+                n = struct.unpack_from("<I", rec, name_at)[0]
+                if va_based and not rec[0] & 1:          # old delay-import format keeps full addresses
+                    n -= base
+                name = cstr(n) if n > 0 else ""
+                if not name:
+                    break
+                out.append(re.sub(r"\.(dll|drv)$", "", name))
+                o += size
+        except struct.error:
+            pass
+        return out
+
+    low = d.lower()
+    strings = set()
+    for dll in API_DLLS:
+        s = (dll + ".dll").encode()
+        if s in low or s.decode().encode("utf-16le") in low:
+            strings.add(dll)
+    d3d7 = any(g in d for g in D3D7_IIDS)
+    return dict(d3d7=d3d7, bits={0x14C: 32, 0x8664: 64, 0xAA64: 64}.get(mach, 0), imports=table(1, 20, 12),
+                delay=table(13, 32, 4, True), strings=sorted(strings), ex9=b"Direct3DCreate9Ex" in d,
+                dotnet=struct.unpack_from("<I", d, dirs + 8 * 14)[0] != 0 if optsz > 200 else False)
+
+
+def scan(exe, quick=False):
+    """Which graphics API the game uses: the .exe first, then the DLLs next to it (engines keep the renderer there)."""
+    exe = Path(exe)
+    me = pe_scan(exe)
+    if not me:
+        die("%s is not a Windows program" % exe)
+    found, why = {}, {}
+
+    def note(api, where, weight):
+        if found.get(api, 0) < weight:
+            found[api], why[api] = weight, where
+
+    linked = set()
+    for n in me["imports"] + me["delay"]:
+        linked.add(n)
+        if n in API_DLLS:
+            note(API_DLLS[n], exe.name, 3)
+    for dll in [] if quick else sorted(exe.parent.glob("*.[dD][lL][lL]"))[:300]:
+        stem = dll.stem.lower()
+        if stem in API_DLLS or stem.startswith(("d3dx", "d3dcompiler", "sdl", "steam", "cef", "libcef", "qt", "nv", "ati")) \
+                or stem in ("libegl", "libglesv2", "dxgi") or dll.stat().st_size > 80 << 20:
+            continue
+        info = pe_scan(dll)
+        if not info or info["bits"] != me["bits"]:
+            continue
+        for n in info["imports"] + info["delay"]:
+            if n in API_DLLS:
+                note(API_DLLS[n], dll.name, 3 if stem in linked or "render" in stem else 2)
+    if not found:                                        # loaded by hand (LoadLibrary)
+        for n in me["strings"]:
+            note(API_DLLS[n], exe.name + " (by name)", 1)
+    best = max(found.values()) if found else 0
+    api = next((a for a in ORDER if found.get(a) == best), "unknown") if found else "unknown"
+    if api == "ddraw" and me["d3d7"]:
+        api = "d3d7"
+        found[api], why[api] = 1, exe.name
+    # opengl+d3d9 or ddraw+d3d9 in one program: ORDER already prefers Direct3D
+    return dict(exe=str(exe), bits=me["bits"], api=api, why=why, ex9=me["ex9"], dotnet=me["dotnet"],
+                apis={a: why[a] for a in ORDER + ["d3d7"] if a in found})
+
+
+# ---------- Steam ----------
+def manifest(appid):
+    f = APPS / ("appmanifest_%s.acf" % appid)
+    if not f.exists():
+        return None
+    t = f.read_text(errors="replace")
+    g = lambda k: (re.search(r'"%s"\s+"([^"]*)"' % k, t) or [None, ""])[1]
+    return dict(appid=str(appid), name=g("name"), dir=APPS / "common" / g("installdir"))
+
+
+def installed():
+    out = []
+    for f in sorted(APPS.glob("appmanifest_*.acf")):
+        m = manifest(f.stem.split("_")[1])
+        if m and m["appid"] != "228980" and m["dir"].is_dir():
+            out.append(m)
+    return out
+
+
+def last_exe(appid):
+    """The .exe Steam started last time, from NotProton's log."""
+    f = APPS / "compatdata" / str(appid) / "notproton-run.log"
+    try:
+        hits = re.findall(r"^launch_args=(.*?\.exe)", f.read_text(errors="replace"), re.M | re.I)
+    except OSError:
+        return None
+    return hits[-1] if hits and os.path.isfile(hits[-1]) else None
+
+
+def find_exe(m, prof):
+    if prof.get("exe"):
+        p = m["dir"] / prof["exe"]
+        if p.is_file():
+            return p
+    last = last_exe(m["appid"])
+    if last:
+        return Path(last)
+    skip = re.compile(r"unins|setup|redist|crash|launcher|config|dxweb|report|helper|editor|server|hlds|hltv|touchup", re.I)
+    c = [p for pat in ("*.exe", "*/*.exe", "*/*/*.exe") for p in m["dir"].glob(pat) if not skip.search(p.name)]
+    return max(c, key=lambda p: p.stat().st_size) if c else None
+
+
+# ---------- profiles ----------
+def prof_path(appid):
+    return EXT / "profiles" / ("%s.json" % appid)
+
+
+def load_profile(appid):
+    p = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v)
+         for k, v in PRESETS.get(str(appid), {}).items()}
+    m = manifest(appid) if str(appid).isdigit() else None
+    if not p and m and (m["dir"] / "csgo.exe").is_file():
+        p = dict(CSGO)
+    f = prof_path(appid)
+    if f.exists():
+        try:
+            saved = json.loads(f.read_text())
+        except ValueError:
+            die("broken profile %s, fix or remove it" % f)
+        for k, v in saved.items():
+            if isinstance(v, dict):
+                p.setdefault(k, {}).update(v)
+            else:
+                p[k] = v
+    return p
+
+
+def save_profile(appid, **kw):
+    f = prof_path(appid)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    cur = json.loads(f.read_text()) if f.exists() else {}
+    cur.update(kw)
+    f.write_text(json.dumps(cur, ensure_ascii=False, indent=2) + "\n")
+
+
+def have_variant(v):
+    f = NP / "variants" / (v + ".conf")
+    if not f.exists():
+        return False
+    src = re.search(r"^src\s*=\s*(.+)$", f.read_text(), re.M)
+    return bool(src and Path(src[1].strip()).is_dir())
+
+
+def have_plugin(k):
+    f = NP / "plugins/neogame.conf"
+    return f.exists() and "[%s]" % k in f.read_text()
+
+
+def usable(b, bits=None):
+    B = BACKENDS[b]
+    return all(map(have_variant, B.get("variants", []))) and all(map(have_plugin, B.get("plugins", []))) \
+        and (not bits or B.get("bits", bits) == bits)
+
+
+def pick_backend(prof, info):
+    b = prof.get("backend")
+    if b:
+        if not usable(b, info["bits"]):
+            die("backend %s isn't installed, or isn't for %d-bit games" % (b, info["bits"]))
+        return b
+    return next((x for x in ROUTES[prof.get("api") or info["api"]] if usable(x, info["bits"])), "dxvk")
+
+
+def zpath(p):
+    return "Z:" + str(p)                                  # how a Windows program sees a Mac path
+
+
+def cache_dir(appid, exe, layer):
+    d = CACHE / ("%s_%s" % (appid, re.sub(r"[^\w.-]", "_", Path(exe).stem))) / layer
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def seed_caches(appid, exe):
+    """First run: start from the shaders already compiled, so nothing is compiled twice."""
+    exe = Path(exe)
+    dst = cache_dir(appid, exe, "dxvk")
+    old = [p for d in {exe.parent, exe.parent.parent} for p in d.glob("*.dxvk-cache") if p.stem.lower() == exe.stem.lower()]
+    for p in sorted(old, key=lambda p: -p.stat().st_mtime)[:1]:
+        t = dst / (exe.stem + ".dxvk-cache")
+        if not t.exists():
+            shutil.copy2(p, t)
+    mesa, src = cache_dir(appid, exe, "vulkan"), HOME / ".cache/mesa_shader_cache"
+    if src.is_dir() and not any(mesa.iterdir()):
+        shutil.copytree(src, mesa / "mesa_shader_cache", dirs_exist_ok=True)
+
+
+def write_dxvk_conf(appid, exe, prof):
+    conf = {"dxvk.enableAsync": "True", "dxvk.numCompilerThreads": "4", "dxvk.numAsyncThreads": "4",
+            "d3d9.maxFrameLatency": "1", "d3d9.presentInterval": "0", "dxgi.maxFrameLatency": "1",
+            "dxgi.maxDeviceMemory": str(MEM_MB), "dxgi.maxSharedMemory": "512", "d3d9.maxAvailableMemory": "2048"}
+    for d in (Path(exe).parent.parent, Path(exe).parent):    # the game's own dxvk.conf stays in force
+        f = d / "dxvk.conf"
+        if f.is_file() and str(f).startswith(str(APPS / "common")):
+            for line in f.read_text(errors="replace").splitlines():
+                m = re.match(r"\s*([\w.]+)\s*=\s*(.+?)\s*$", line)
+                if m:
+                    conf[m[1]] = m[2]
+    conf.update(prof.get("dxvk", {}))
+    out = cache_dir(appid, exe, "dxvk") / "dxvk.conf"
+    out.write_text("# written by neogamectl on every start\n" + "".join("%s = %s\n" % kv for kv in sorted(conf.items())))
+    return out
+
+
+def plan(appid, exe, prof, info, data, hud=False):
+    b = pick_backend(prof, info)
+    B = BACKENDS[b]
+    seed_caches(appid, exe)
+    c = {l: cache_dir(appid, exe, l) for l in LAYERS}
+    env = {
+        "CX_GRAPHICS_BACKEND": B["gfx"],
+        "DXVK_STATE_CACHE": "1", "DXVK_STATE_CACHE_PATH": zpath(c["dxvk"]), "DXVK_ASYNC": "1",
+        "DXVK_CONFIG_FILE": zpath(write_dxvk_conf(appid, exe, prof)), "DXVK_LOG_PATH": zpath(c["dxvk"]),
+        "DXMT_SHADER_CACHE_PATH": str(c["dxmt"]),
+        "NOTPROTON_ENV_MESA_SHADER_CACHE_DIR": str(c["vulkan"]),
+        "NOTPROTON_ENV_VKD3D_SHADER_CACHE_PATH": zpath(c["dx12"]),
+    }
+    env.update(B.get("env", {}))
+    for k in B.get("plugins", []):
+        env[k] = "1"
+    if b == "ddraw":
+        ini = cache_dir(appid, exe, "dxvk") / "ddraw.ini"
+        if not ini.exists():
+            ini.write_text("[ddraw]\nrenderer=direct3d9\nfullscreen=true\nmaintas=true\nmaxfps=-1\n")
+        env["NOTPROTON_ENV_CNC_DDRAW_CONFIG_FILE"] = zpath(ini)
+    if b == "dgvoodoo":                                  # its settings file lives in the game's prefix
+        roam = data / "pfx/drive_c/users/steamuser/AppData/Roaming"
+        if roam.is_dir() and (ROOT / "resources/dgVoodoo.conf").exists() and not (roam / "dgVoodoo/dgVoodoo.conf").exists():
+            (roam / "dgVoodoo").mkdir(exist_ok=True)
+            shutil.copy2(ROOT / "resources/dgVoodoo.conf", roam / "dgVoodoo/dgVoodoo.conf")
+    if B.get("over"):
+        prof.setdefault("env", {})
+        prof["env"]["WINEDLLOVERRIDES"] = ";".join(filter(None, [B["over"], prof["env"].get("WINEDLLOVERRIDES")]))
+    var = list(B.get("variants", [])) + [v for v in prof.get("variants", []) if not (v.startswith("dxmt") and B["gfx"] != "dxmt")]
+    if b == "dxmt4":                                     # the Metal 4 build in place of any other DXMT
+        bo2 = "dxmt-bo2" in var and info["bits"] == 32
+        var = [v for v in var if not v.startswith("dxmt")] + ["dxmt-metal4-x64" if info["bits"] == 64 else "dxmt-bo2-metal4" if bo2 else "dxmt-metal4"]
+    var = [v for v in var if have_variant(v)]
+    if var:
+        env["NOTPROTON_RUNNER_VARIANT"] = "+".join(var)
+    env.update(prof.get("env", {}))
+    if hud:
+        env.update(MTL_HUD_ENABLED="1", MTL_HUD_LOG_ENABLED="1")
+    return b, env
+
+
+# ---------- screen ----------
+def screen_size():
+    """Size of the main display right now, as a game sees it."""
+    import ctypes
+    cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    cg.CGMainDisplayID.restype = ctypes.c_uint32
+    cg.CGDisplayPixelsWide.argtypes = cg.CGDisplayPixelsHigh.argtypes = [ctypes.c_uint32]
+    cg.CGDisplayPixelsWide.restype = cg.CGDisplayPixelsHigh.restype = ctypes.c_size_t
+    d = cg.CGMainDisplayID()
+    k = 2 if os.environ.get("NOTPROTON_RETINA") == "1" else 1
+    return cg.CGDisplayPixelsWide(d) * k, cg.CGDisplayPixelsHigh(d) * k
+
+
+def edit(path, change, keep=True):
+    """Rewrites a small settings file if `change` alters it; the first original is kept next to it."""
+    if not path.is_file():
+        return
+    old = path.read_bytes().decode("latin-1")
+    new = change(old)
+    if new == old:
+        return
+    bak = path.with_name(path.name + ".neogame-bak")
+    if keep and not bak.exists():
+        shutil.copy2(path, bak)
+    tmp = path.with_name(path.name + ".neogame-tmp")
+    shutil.copy2(path, tmp)
+    tmp.write_bytes(new.encode("latin-1"))
+    os.replace(tmp, path)
+
+
+MODESET = re.compile(r'\n\[Software\\\\Wine\\\\X11 Driver\][^\[]*')
+
+
+def fit_screen(appid, exe, prof, data, b, api):
+    """Games whose settings are known get the size of the main display. -> extra game arguments"""
+    on = prof.get("screen") != "off"
+    # stretching hangs OpenGL games (no window appears), and that includes everything drawn by wined3d
+    # off unless asked for ("screen": "stretch"): it makes Black Ops II hang on a black screen while loading
+    stretch = prof.get("screen") == "stretch" and b not in ("opengl", "wined3d") and not (b == "dgvoodoo" and api not in ("ddraw", "d3d7", "d3d8"))
+
+    def reg(t):
+        sec = MODESET.search(t)
+        if not stretch:
+            return re.sub(r'\n"EmulateModeset"="Y"', "", t)
+        if sec and '"EmulateModeset"' in sec[0]:
+            return t
+        if sec:
+            head = re.match(r"\n\[[^\n]*\n(#[^\n]*\n)?", sec[0])[0]
+            return t.replace(head, head + '"EmulateModeset"="Y"\n', 1)
+        return t.rstrip("\n") + '\n\n[Software\\\\Wine\\\\X11 Driver] %d\n"EmulateModeset"="Y"\n' % time.time()
+    edit(data / "pfx/user.reg", reg)
+    if not on:
+        return []
+    w, h = screen_size()
+    if w < 640 or h < 480:
+        return []
+    size = "%dx%d" % (w, h)
+    game = APPS / "common"
+    sub = lambda *pairs: lambda t: [t := re.sub(a, b, t, flags=re.M) for a, b in pairs][-1]
+    if appid == "42700":
+        edit(exe.parent / "players/config.cfg", sub((r'^seta r_mode "[^"]*"', 'seta r_mode "%s"' % size), (r'^seta r_fullscreen "[^"]*"', 'seta r_fullscreen "1"'),
+             # the name the game stored last time: another one makes it ask about "changed hardware" behind its own window
+             (r'^seta sys_gpu "(?:Apple A18 Pro|NVIDIA GeForce 8800 GTX)"', 'seta sys_gpu "%s"' % ("Apple A18 Pro" if b == "dxvk" else "NVIDIA GeForce 8800 GTX"))))
+    elif appid == "4500":
+        edit(game / "STALKER Shadow of Chernobyl/_appdata_/user.ltx", sub((r"^vid_mode \S+", "vid_mode " + size), (r"^rs_fullscreen \S+", "rs_fullscreen on")))
+    elif appid == "6860":
+        edit(exe.parent / "HitmanBloodMoney.ini", sub((r"^Resolution \S+", "Resolution " + size), (r"^Window \S+", "Window 0")))
+    elif appid == "246900":
+        edit(game / "Viscera/UDKGame/Config/UDKSystemSettings.ini", sub((r"^ResX=\d+", "ResX=%d" % w), (r"^ResY=\d+", "ResY=%d" % h)))
+    elif appid == "223710":
+        return ["-w", str(w), "-h", str(h)]
+    elif appid == "202970":
+        return ["+set", "r_mode", size]
+    return []
+
+
+# ---------- DualSense ----------
+NEOINPUT = EXT / "NeoInput.app"
+INPUT_LOG = HOME / "Library/Logs/NeoInput.log"
+INPUT_STATE = HOME / "Library/Caches/NeoGameCache/input-state.json"
+INPUT_VALUES = dict(mode=("native", "hybrid"), triggers=("off", "weapon", "recoil", "racing"), haptics=("native", "audio", "off"))
+
+
+def input_args(prof, exe):
+    """Arguments for the helper, or None when this game doesn't need it running."""
+    i = prof.get("input") or {}
+    if not NEOINPUT.is_dir() or (i.get("triggers", "off") == "off" and i.get("haptics") != "audio"):
+        return None
+    return ["--exe", Path(exe).name, "--triggers", i.get("triggers", "off"), "--haptics", i.get("haptics", "off"),
+            "--gain", "%.2f" % i.get("gain", 0.8), "--log", str(INPUT_LOG)]
+
+
+def input_command(args, pid):
+    """`open`, so that macOS asks about sound on behalf of NeoInput and not of Steam; a clean environment keeps Steam's overlay out."""
+    return ["/usr/bin/env", "-i", "HOME=" + str(HOME), "/usr/bin/open", "-g", "-n", str(NEOINPUT), "--args", "run", "--pid", pid] + args
+
+
+def native_pad(prof, data):
+    """native: the game sees a real DualSense. Otherwise whatever was changed for that is put back. -> environment"""
+    native = (prof.get("input") or {}).get("mode") == "native"
+    mark = data / "neogame-native-pad"
+    if not native and not mark.exists():
+        return {}
+
+    def reg(t):
+        m = re.search(r"\n\[System\\\\ControlSet001\\\\Services\\\\winebus\][^\n]*\n(#[^\n]*\n)*", t, re.I)
+        if not m:
+            if not native:
+                return t
+            t = t.rstrip("\n") + "\n\n[System\\\\ControlSet001\\\\Services\\\\winebus] %d\n" % time.time()
+            m = re.search(r"\n\[System\\\\ControlSet001\\\\Services\\\\winebus\][^\n]*\n$", t)
+        end = t.find("\n[", m.end() - 1)
+        end = len(t) if end < 0 else end
+        body = re.sub(r'^"(Enable SDL|Map Controllers|DisableHidraw)"=[^\n]*\n', "", t[m.end():end], flags=re.M | re.I)
+        if native:
+            body = '"DisableHidraw"=dword:00000000\n"Enable SDL"=dword:00000001\n"Map Controllers"=dword:00000000\n' + body
+        return t[:m.end()] + body + t[end:]
+    edit(data / "pfx/system.reg", reg, keep=False)
+    if native:
+        mark.touch()
+        return {"NOTPROTON_RAW_CONTROLLERS": "1", "NOTPROTON_DISABLE_HIDRAW": "0"}
+    mark.unlink()
+    return {}
+
+
+def cmd_input(a):
+    """neogamectl input status | set <appid> ... | test [rumble|hd|triggers] | reset | build"""
+    what = a[0] if a else "status"
+    exe = NEOINPUT / "Contents/MacOS/neoinput"
+    if what == "build":
+        return subprocess.call([str(ROOT.parent / "src/neoinput/build.sh")])
+    if not exe.exists():
+        die("run first: neogamectl input build")
+    if what in ("test", "reset"):
+        return subprocess.call([str(exe)] + a)
+    if what == "status":
+        subprocess.call([str(exe), "status"])
+        try:
+            s = json.loads(INPUT_STATE.read_text())
+            os.kill(s["pid"], 0)
+            print("Now: %(exe)s, triggers %(triggers)s, haptics %(haptics)s (gain %(gain)s, %(route)s, loudest %(loudest)s), %(mb)s MB" % s)
+        except (OSError, ValueError, KeyError):
+            print("Now: no game is using it")
+        for f in sorted((EXT / "profiles").glob("*.json")):
+            prof = load_profile(f.stem)
+            i = prof.get("input")
+            if i:
+                print("%-9s %-32s %s" % (f.stem, prof.get("name", ""), ", ".join("%s %s" % kv for kv in i.items())))
+        return
+    if what == "set" and len(a) > 1:
+        appid = a[1] if a[1].isdigit() else resolve(a[1])[0]
+        if a[2:] == ["off"]:
+            f = prof_path(appid)
+            if f.exists():
+                cur = json.loads(f.read_text())
+                cur.pop("input", None)
+                f.write_text(json.dumps(cur, ensure_ascii=False, indent=2) + "\n")
+            return print("%s: controller left alone" % appid)
+        i = dict(dict(mode="hybrid", triggers="off", haptics="off", gain=0.8), **(load_profile(appid).get("input") or {}))
+        rest = a[2:]
+        if len(rest) % 2:
+            die("usage: neogamectl input set <appid> --mode native|hybrid --triggers off|weapon|recoil|racing --haptics native|audio|off --gain 0.8")
+        for k, v in zip(rest[::2], rest[1::2]):
+            k = k.lstrip("-")
+            if k == "gain":
+                try:
+                    i["gain"] = min(1.5, max(0.1, float(v)))
+                except ValueError:
+                    die("--gain takes a number, 0.1 to 1.5")
+            elif v in INPUT_VALUES.get(k, ()):
+                i[k] = v
+            else:
+                die("--%s %s: not one of %s" % (k, v, " ".join(INPUT_VALUES.get(k, ["mode", "triggers", "haptics", "gain"]))))
+        save_profile(appid, input=i)
+        print("%s: %s" % (appid, ", ".join("%s %s" % kv for kv in i.items())))
+        if i["mode"] == "native":
+            print("Turn Steam Input off for it: Steam -> the game -> Properties -> Controller -> Disable Steam Input.\n"
+                  "Games that only know Xbox controllers (most old ones) won't see the controller in this mode; use hybrid for them.")
+        return
+    die("usage: neogamectl input status | set <appid> [--mode ..] [--triggers ..] [--haptics ..] [--gain ..] | set <appid> off | test [rumble|hd|triggers] | reset | build")
+
+
+# ---------- starting ----------
+def resolve(target):
+    """appid or path -> (id, exe, profile, scan, data_path)."""
+    if target.isdigit():
+        m = manifest(target)
+        if not m:
+            die("game %s isn't installed" % target)
+        prof = load_profile(target)
+        exe = find_exe(m, prof)
+        if not exe:
+            die("no .exe found in %s; set one with: neogamectl set %s exe=relative/path.exe" % (m["dir"], target))
+        return target, exe, prof, scan(exe), APPS / "compatdata" / target
+    exe = Path(target).expanduser().resolve()
+    if not exe.is_file():
+        die("no such file: %s" % target)
+    for m in installed():
+        if str(exe).startswith(str(m["dir"]) + "/"):
+            return m["appid"], exe, load_profile(m["appid"]), scan(exe), APPS / "compatdata" / m["appid"]
+    key = re.sub(r"[^\w.-]", "_", exe.stem)
+    num = str(1900000000 + sum(str(exe).encode()) * 7919 % 90000000)   # a number no Steam game has
+    return num, exe, load_profile(key) or load_profile(num), scan(exe), EXT / key
+
+
+def running(exe):
+    r = subprocess.run(["pgrep", "-if", re.escape(Path(exe).name)], capture_output=True, text=True)
+    me = {os.getpid(), os.getppid()}
+    out = []
+    for p in r.stdout.split():
+        cmd = subprocess.run(["ps", "-o", "command=", "-p", p], capture_output=True, text=True).stdout
+        if int(p) not in me and re.match(r"[A-Za-z]:\\", cmd):
+            out.append(int(p))
+    return out
+
+
+def start(appid, exe, data, env, args, quiet=False):
+    if not (TOOL / "run").is_file():
+        die("NotProton (FEX) not found: %s" % TOOL)
+    if running(exe):
+        die("%s is already running" % exe.name)
+    client = STEAM / "Steam.AppBundle/Steam/Contents/MacOS"
+    data.mkdir(parents=True, exist_ok=True)
+    e = dict(os.environ)
+    for k in list(e):
+        if k.startswith(("DXVK_", "DXMT_", "MTL_", "CX_", "NOTPROTON_", "WINE")) and k not in env and k != "WINEDEBUG":
+            del e[k]
+    e.update(env, STEAM_COMPAT_DATA_PATH=str(data), STEAM_COMPAT_APP_ID=appid, SteamAppId=appid, SteamGameId=appid,
+             STEAM_COMPAT_CLIENT_INSTALL_PATH=str(client), STEAM_COMPAT_LIBRARY_PATHS=str(APPS),
+             STEAM_COMPAT_INSTALL_PATH=str(exe.parent), STEAM_COMPAT_PROTON="1",
+             STEAM_COMPAT_TOOL_PATHS=str(TOOL) + "/.", STEAM_EXTRA_COMPAT_TOOLS_PATHS=str(TOOL.parent), SteamEnv="1")
+    prof = load_profile(appid)
+    e.update({k: v for k, v in (native_pad(prof, data) if appid.isdigit() else {}).items()})
+    out = subprocess.DEVNULL if quiet else None
+    p = subprocess.Popen([str(TOOL / "run"), "waitforexitandrun", str(exe)] + args, env=e, cwd=str(exe.parent),
+                         stdout=out, stderr=out)
+    ds = input_args(prof, exe)
+    if ds:
+        subprocess.Popen(input_command(ds, str(p.pid)), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return p
+
+
+def wait(p):
+    try:
+        return p.wait()
+    except KeyboardInterrupt:                             # Ctrl+C closes the game and its Wine
+        p.send_signal(signal.SIGTERM)
+        return p.wait()
+
+
+def warn_swap():
+    t = subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True).stdout
+    m = re.search(r"used = ([\d.]+)M", t)
+    if m and float(m[1]) > 3000:
+        print("! swap: %.1f GB. Close the browser and other heavy apps before playing." % (float(m[1]) / 1024))
+
+
+def cmd_run(a):
+    if not a:
+        die("usage: neogamectl run <appid | path to .exe> [game arguments]")
+    appid, exe, prof, info, data = resolve(a[0])
+    b, env = plan(appid, exe, prof, info, data)
+    print("%s: %d-bit, %s -> %s" % (prof.get("name", exe.name), info["bits"], info["api"], BACKENDS[b]["text"]))
+    warn_swap()
+    fit = fit_screen(appid, exe, prof, data, b, prof.get("api") or info["api"]) if appid.isdigit() else []
+    return wait(start(appid, exe, data, env, prof.get("args", []) + fit + a[1:]))
+
+
+def cmd_set(a):
+    if len(a) < 2:
+        die("usage: neogamectl set <appid> <%s | auto> | key=value" % " | ".join(BACKENDS))
+    appid, what = a[0], a[1]
+    if not appid.isdigit():
+        appid = resolve(appid)[0]
+    if what == "auto":
+        f = prof_path(appid)
+        if f.exists():
+            cur = json.loads(f.read_text())
+            cur.pop("backend", None)
+            f.write_text(json.dumps(cur, ensure_ascii=False, indent=2) + "\n")
+        print("%s: automatic" % appid)
+    elif what in BACKENDS:
+        if not usable(what):
+            die("%s isn't installed yet" % what)
+        save_profile(appid, backend=what)
+        print("%s: %s" % (appid, BACKENDS[what]["text"]))
+    elif "=" in what:
+        for kv in a[1:]:
+            k, _, v = kv.partition("=")
+            if k in ("exe", "name", "screen"):
+                save_profile(appid, **{k: v})
+            elif k == "args":
+                save_profile(appid, args=shlex.split(v))
+            elif re.match(r"(d3d9|d3d11|dxgi|dxvk)\.", k):
+                save_profile(appid, dxvk=dict(load_profile(appid).get("dxvk", {}), **{k: v}))
+            else:
+                save_profile(appid, env=dict(load_profile(appid).get("env", {}), **{k: v}))
+        print("%s: saved" % appid)
+    else:
+        die("unknown backend %s; there are: %s, auto" % (what, ", ".join(BACKENDS)))
+    if manifest(appid):
+        print("To start it from Steam, paste into Launch Options:\n")
+        cmd_options([appid])
+
+
+def cmd_options(a):
+    if not a:
+        die("usage: neogamectl options <appid>")
+    appid, exe, prof, info, data = resolve(a[0])
+    _, env = plan(appid, exe, prof, info, data)
+    q = lambda v: v if re.match(r"^[\w./:+=,-]*$", v) else '"%s"' % v
+    print(" ".join("%s=%s" % (k, q(v)) for k, v in env.items()) + " %command%" + "".join(" " + x for x in prof.get("args", [])
+          if appid not in ("223710",)))
+
+
+def cmd_scan(a):
+    if not a:
+        die("usage: neogamectl scan <appid | path to .exe>")
+    appid, exe, prof, info, _ = resolve(a[0])
+    print("%s\n  %d-bit%s, API: %s%s" % (exe, info["bits"], ", .NET" if info["dotnet"] else "", info["api"],
+                                          " (9Ex)" if info["ex9"] and info["api"] == "d3d9" else ""))
+    for k, w in info["apis"].items():
+        print("  %-8s found in %s" % (k, w))
+    if prof.get("api") and prof["api"] != info["api"]:
+        print("  the profile says %s" % prof["api"])
+    b = pick_backend(prof, info)
+    print("  route: %s: %s%s" % (b, BACKENDS[b]["text"], " (from the profile)" if prof.get("backend") else ""))
+
+
+def cmd_list(a):
+    for m in installed():
+        prof = load_profile(m["appid"])
+        exe = find_exe(m, prof)
+        info = scan(exe) if exe else None
+        b = pick_backend(prof, info) if info else "?"
+        print("%-9s %-38s %s-bit %-7s -> %s" % (m["appid"], m["name"][:38], info["bits"] if info else "?", info["api"] if info else "?", b))
+
+
+def cmd_backends(a):
+    for k, v in BACKENDS.items():
+        print("%-9s %-13s %s" % (k, "ready" if usable(k) else "not installed", v["text"]))
+
+
+def cmd_cache(a):
+    tot = 0
+    for d in sorted(CACHE.glob("*/*")):
+        s = sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
+        tot += s
+        if s:
+            print("%8.1f MB  %s" % (s / 1e6, d.relative_to(CACHE)))
+    print("%8.1f MB  %s" % (tot / 1e6, CACHE))
+
+
+# ---------- Steam's Compatibility menu ----------
+CTOOLS = STEAM / "compatibilitytools.d"
+PRESETS_STEAM = {"NeoGameRunner": ("NeoGameRunner (Auto — FEX)", "auto"),
+                 "NeoGameRunner-DXMT": ("NeoGameRunner (DXMT — FEX)", "dxmt"),
+                 "NeoGameRunner-Metal4": ("NeoGameRunner (DXMT Metal 4 — FEX)", "dxmt4"),
+                 "NeoGameRunner-DXVK": ("NeoGameRunner (DXVK — FEX)", "dxvk"),
+                 "NeoGameRunner-dgVoodoo": ("NeoGameRunner (dgVoodoo 2.63 — FEX)", "dgvoodoo"),
+                 "NeoGameRunner-vkd3d": ("NeoGameRunner (vkd3d-proton — FEX)", "vkd3d")}
+RUN = r"""#!/bin/sh
+# neogamectl: the same as NotProton's own tool, plus the graphics settings of this game.
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+tools=${here%/*}
+np="$tools/@NP@"
+if [ ! -x "$np/run" ]; then   # NotProton has moved to a newer build
+  for d in "$tools"/notproton-fex-[0-9]*; do [ -x "$d/run" ] && np=$d; done
+fi
+if [ "$1" = waitforexitandrun ]; then
+  for py in /Library/Developer/CommandLineTools/usr/bin/python3 /opt/homebrew/bin/python3; do
+    [ -x "$py" ] || continue
+    if neo=$("$py" -I "$tools/neogamerunner/neogamectl" hook @PRESET@ "$np" "$@" 2>>"$HOME/Library/Logs/NeoGameRunner.log"); then eval "$neo"; fi
+    break
+  done
+fi
+exec "$np/run" "$@"
+"""
+
+
+extra_shell = []                                         # lines the Steam tool runs right before the game
+
+
+# Switches of NotProton's own panel -> what they mean here.
+TICKS = {"NOTPROTON_NEO_DDRAW": "ddraw", "NOTPROTON_NEO_D3D8": "d3d8", "NOTPROTON_NEO_DGVOODOO": "dgvoodoo",
+         "NOTPROTON_NEO_VKD3D": "vkd3d", "NOTPROTON_NEO_DXVK64": "dxvk64"}
+
+
+def panel_choice(typed):
+    """The graphics picked for this game in Steam's Compatibility panel, or None."""
+    b = typed.get("NOTPROTON_ENV_NEO_GRAPHICS") or typed.get("NEO_GRAPHICS")
+    if b in BACKENDS:
+        return b
+    return next((v for k, v in TICKS.items() if typed.get(k) == "1"), None)
+
+
+def hook(preset, np_dir, verb, exe, *args):
+    """-> (environment to add, arguments to add). The launch options typed in Steam always win."""
+    if not exe.lower().endswith(".exe") or not str(exe).startswith(str(APPS / "common") + "/"):
+        return {}, [], "not a game"
+    appid = os.environ.get("STEAM_COMPAT_APP_ID") or os.environ.get("SteamAppId") or "0"
+    prof = load_profile(appid)
+    typed = os.environ
+    if preset == "auto" and typed.get("CX_GRAPHICS_BACKEND") in ("dxmt", "dxvk", "wined3d") and not (prof.get("backend") == "dxmt4" and typed["CX_GRAPHICS_BACKEND"] == "dxmt"):
+        prof["backend"] = typed["CX_GRAPHICS_BACKEND"]
+    info = scan(exe, quick=bool(prof.get("api")))
+    picked = panel_choice(typed) if preset == "auto" else None
+    if picked:
+        prof["backend"] = picked
+    if preset != "auto":
+        prof["backend"] = preset if usable(preset, info["bits"]) else ("dxvk64" if preset == "dxvk" and usable("dxvk64", info["bits"]) else None)
+    if prof.get("backend") and not usable(prof["backend"], info["bits"]):
+        prof["backend"] = None
+    data = Path(os.environ.get("STEAM_COMPAT_DATA_PATH") or APPS / "compatdata" / appid)
+    b, env = plan(appid, exe, prof, info, data)
+    try:
+        same = (Path(np_dir) / "build").read_text().strip() == BUILD
+    except OSError:
+        same = False
+    if not same:                                         # the parts are tied to one build of CrossOver
+        env = {k: v for k, v in env.items() if k != "NOTPROTON_RUNNER_VARIANT" and not k.startswith("NOTPROTON_NEO_")}
+    forced = {"CX_GRAPHICS_BACKEND"} if picked or typed.get("CX_GRAPHICS_BACKEND") == "auto" or preset != "auto" and prof.get("backend") else set()
+    ticked = [v for k, v in TICKS.items() if typed.get(k) == "1"]
+    if ticked and "NOTPROTON_RUNNER_VARIANT" in env:     # NotProton adds these parts itself
+        parts = {v for b in ticked for v in BACKENDS[b].get("variants", [])}
+        env["NOTPROTON_RUNNER_VARIANT"] = "+".join(v for v in env["NOTPROTON_RUNNER_VARIANT"].split("+") if v not in parts)
+    if "WINEDLLOVERRIDES" in env and typed.get("WINEDLLOVERRIDES"):
+        env["WINEDLLOVERRIDES"] += ";" + typed["WINEDLLOVERRIDES"]
+        forced.add("WINEDLLOVERRIDES")
+    if "NOTPROTON_RUNNER_VARIANT" in env and typed.get("NOTPROTON_RUNNER_VARIANT"):
+        have = [v for v in typed["NOTPROTON_RUNNER_VARIANT"].split("+") if not (v.startswith("dxmt") and env["CX_GRAPHICS_BACKEND"] != "dxmt")]
+        ours = [v for v in env["NOTPROTON_RUNNER_VARIANT"].split("+") if v]
+        if any(v.startswith("dxmt") for v in have):      # one DXMT at a time: the one picked by hand, unless Metal 4 was picked too
+            if b == "dxmt4":
+                have = [v for v in have if not v.startswith("dxmt")]
+            else:
+                ours = [v for v in ours if not v.startswith("dxmt")]
+        env["NOTPROTON_RUNNER_VARIANT"] = "+".join(dict.fromkeys(have + ours))
+        forced.add("NOTPROTON_RUNNER_VARIANT")
+    env = {k: v for k, v in env.items() if (k in forced or k not in typed) and not (k == "NOTPROTON_RUNNER_VARIANT" and not v)}
+    for k in ("DXVK_FRAME_RATE", "DXVK_HUD", "DXMT_VRAM_MB"):            # rows of our panel: NotProton keeps them for our tool only, and we run as its own
+        if typed.get("NOTPROTON_ENV_" + k) and k not in typed:
+            env[k] = typed["NOTPROTON_ENV_" + k]
+    extra = [] if appid in PRESETS else [x for x in prof.get("args", []) if x not in args]
+    try:
+        fit = fit_screen(appid, Path(exe), prof, data, b, prof.get("api") or info["api"])
+        extra += fit if not set(fit) & set(args) else []
+        note = "%dx%d" % screen_size()
+    except Exception as e:
+        note = "screen: %r" % e
+    try:
+        env.update(native_pad(prof, data))
+        ds = input_args(prof, exe)
+        if ds:
+            extra_shell.append(" ".join(map(shlex.quote, input_command(ds, "@PID@"))).replace("@PID@", "$$") + " >/dev/null 2>&1 &")
+            note += ", controller " + " ".join(ds[2:6])
+        if (prof.get("input") or {}).get("mode") == "native" and "0ce6" in typed.get("SDL_GAMECONTROLLER_IGNORE_DEVICES", "").lower():
+            note += " (Steam Input is ON, turn it off)"
+    except Exception as e:
+        note += ", controller: %r" % e
+    return env, extra, "%s %s %d-bit %s -> %s, %s" % (appid, Path(exe).name, info["bits"], prof.get("api") or info["api"], b, note)
+
+
+def cmd_hook(a):
+    """What the Steam tool asks before a game starts: prints shell code."""
+    try:
+        if len(a) < 4:
+            return 1
+        env, extra, note = hook(*a)
+    except BaseException as e:                           # whatever goes wrong, the game starts as with plain NotProton
+        print("%s %s: %r" % (time.strftime("%F %T"), a[:4], e), file=sys.stderr)
+        return 1
+    print("%s [%s] %s" % (time.strftime("%F %T"), a[0], note), file=sys.stderr)
+    for k, v in env.items():
+        print("export %s=%s" % (k, shlex.quote(v)))
+    for l in extra_shell:
+        print(l)
+    if extra:
+        print('set -- "$@" ' + " ".join(map(shlex.quote, extra)))
+
+
+PANEL = """# neogamectl: rows of Steam's Compatibility panel, shown for NeoGameRunner (Auto) only.
+[NOTPROTON_ENV_NEO_GRAPHICS]
+label = NeoGameRunner graphics
+description = Default picks by the game. This wins over the list above.
+type = choice
+%s
+compatible_with = neogamerunner
+graphics_backends = auto dxvk dxmt wined3d
+[NOTPROTON_ENV_DXMT_VRAM_MB]
+label = Video memory the game is told about (DXMT on Metal 4)
+type = choice
+choice = 1024=1 GB
+choice = 1536=1.5 GB
+choice = 2048=2 GB
+choice = 3072=3 GB
+compatible_with = neogamerunner
+graphics_backends = auto dxvk dxmt wined3d
+[NOTPROTON_ENV_DXVK_FRAME_RATE]
+label = DXVK frame rate limit
+type = choice
+choice = 30=30 FPS
+choice = 40=40 FPS
+choice = 60=60 FPS
+compatible_with = neogamerunner
+graphics_backends = auto dxvk dxmt wined3d
+[NOTPROTON_ENV_DXVK_HUD]
+label = DXVK counter
+type = choice
+choice = fps=FPS
+choice = fps,memory,frametimes=FPS, memory, frame times
+compatible_with = neogamerunner
+graphics_backends = auto dxvk dxmt wined3d
+"""
+PANEL_NAMES = [("dxvk", "DXVK (DX9, 10, 11)"), ("dxmt", "DXMT (DX10, 11)"), ("dxmt4", "DXMT on Metal 4 (DX10, 11, experimental)"),
+               ("dgvoodoo", "dgVoodoo (DX1-8)"), ("d3d8", "d3d8to9 (DX8)"), ("ddraw", "cnc-ddraw (2D games)"),
+               ("vkd3d", "vkd3d-proton (DX12)"), ("wined3d", "WineD3D"), ("opengl", "OpenGL")]
+
+
+def write_panel():
+    (NP / "plugins").mkdir(exist_ok=True)
+    (NP / "plugins/neogame-panel.conf").write_text(PANEL % "\n".join("choice = %s=%s" % x for x in PANEL_NAMES if usable(x[0])))
+
+
+def cmd_steam(a):
+    """Adds neogamectl to Steam's Compatibility menu; `steam off` takes it out."""
+    if a[:1] == ["off"]:
+        for k in PRESETS_STEAM:
+            if (CTOOLS / k.lower() / "neogamerunner").exists():
+                shutil.rmtree(CTOOLS / k.lower())
+                print("removed", k)
+        return
+    CTOOLS.mkdir(parents=True, exist_ok=True)
+    for k, (name, preset) in PRESETS_STEAM.items():
+        if preset != "auto" and not (usable(preset) and all(map(have_variant, ["dxmt-metal4"] if preset == "dxmt4" else []))):
+            continue
+        d = CTOOLS / k.lower()                           # NotProton knows a tool by the name of its folder
+        for x in CTOOLS.iterdir():
+            if x.name != d.name and x.name.lower() == d.name and (x / "neogamerunner").exists():
+                x.rename(d)
+        d.mkdir(exist_ok=True)
+        if preset == "auto":                             # this makes NotProton show its settings panel for the tool
+            for n in ("build", "flavor"):
+                if (TOOL / n).is_file():
+                    shutil.copy2(TOOL / n, d / n)
+        (d / "neogamerunner").write_text("made by neogamectl steam\n")
+        (d / "compatibilitytool.vdf").write_text(
+            '"compatibilitytools"\n{\n  "compat_tools"\n  {\n    "%s"\n    {\n      "install_path" "."\n      "display_name" "%s"\n'
+            '      "from_oslist" "windows"\n      "to_oslist" "macos"\n    }\n  }\n}\n' % (k.lower(), name))
+        (d / "toolmanifest.vdf").write_text('"manifest"\n{\n  "version" "2"\n  "commandline" "/run %verb%"\n}\n')
+        (d / "run").write_text(RUN.replace("@NP@", TOOL.name).replace("@PRESET@", preset))
+        (d / "run").chmod(0o755)
+        print(name)
+    write_panel()
+    d = CTOOLS / "neogamerunner"                         # a copy: Steam may not be allowed to read this folder
+    if d.resolve() != ROOT:
+        shutil.copy2(ROOT / "neogamectl", d / "neogamectl")
+    print("Restart Steam to see them in the Compatibility menu.")
+
+
+# ---------- parts ----------
+def cmd_install(a):
+    """Hands the parts built in resources/ to NotProton as switchable variants and plugins. The runner itself isn't changed."""
+    dst = NP / "neogame"
+    for src in sorted((ROOT / "resources").glob("variants/neo-*")):
+        out = dst / src.name
+        shutil.copytree(src, out, dirs_exist_ok=True)
+        (NP / "variants" / (src.name + ".conf")).write_text(
+            "# neogamectl. Off unless a game asks for it.\n[%s]\nlabel = %s\nsrc = %s\ndst = lib/wine\nbuild = %s\n" % (src.name, src.name, out, BUILD))
+        print("variant", src.name)
+    conf = ["# neogamectl. Each one is off unless the game's launch options switch it on."]
+    for key, over, label in (("NOTPROTON_NEO_VKD3D", "d3d12,d3d12core,dxgi=n,b", "DX12 (vkd3d-proton)"), ("NOTPROTON_NEO_DXVK64", "d3d9=n,b", "64-bit DX9 (DXVK)")):
+        src = ROOT / "resources/plugins" / key
+        if src.is_dir():
+            shutil.copytree(src, dst / key, dirs_exist_ok=True)
+            conf += ["[%s]" % key, "label = " + label, "stage = %s" % (dst / key), "overrides = " + over, "compatible_with = fex"]
+            print("plugin", key)
+    for key, var, gfx, label in (("NOTPROTON_NEO_DGVOODOO", "neo-dgvoodoo", "dxmt", "dgVoodoo 2.63 for DX1-8 (needs DXMT)"),
+                                 ("NOTPROTON_NEO_DDRAW", "neo-ddraw", "dxvk", "cnc-ddraw for 2D games (needs DXVK)"),
+                                 ("NOTPROTON_NEO_D3D8", "neo-d3d8", "dxvk", "d3d8to9 for DX8 (needs DXVK)")):
+        if have_variant(var):
+            conf += ["[%s]" % key, "label = " + label, "variants = " + var, "graphics_backends = " + gfx, "compatible_with = fex"]
+            print("plugin", key)
+    if len(conf) > 1:
+        (NP / "plugins").mkdir(exist_ok=True)
+        (NP / "plugins/neogame.conf").write_text("\n".join(conf) + "\n")
+
+
+def cmd_uninstall(a):
+    """Takes neogamectl's parts out of NotProton (they stay in resources/)."""
+    for f in list((NP / "variants").glob("neo-*.conf")) + [NP / "plugins/neogame.conf", NP / "plugins/neogame-panel.conf"]:
+        if f.exists():
+            f.unlink()
+            print("removed", f)
+
+
+# ---------- bench ----------
+def hud_lines(since):
+    """Metal HUD's lines in the macOS log, about one a second: (time, frame number, Metal MB, program MB)."""
+    r = subprocess.run(["/usr/bin/log", "show", "--style", "compact", "--start", time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(since)),
+                        "--predicate", 'eventMessage BEGINSWITH "metal-HUD:"'], capture_output=True, text=True)
+    out = {}
+    for l in r.stdout.splitlines():
+        m = re.match(r"(\S+ \S+)\.(\d+) .*metal-HUD: (\d+),([\d.]+),([\d.]+)", l)
+        if m:
+            t = time.mktime(time.strptime(m[1], "%Y-%m-%d %H:%M:%S")) + float("0." + m[2])
+            out[int(m[3])] = (t, int(m[3]), float(m[4]), float(m[5]))
+    out.pop(0, None)                                     # the line of a window being closed
+    return sorted(out.values())
+
+
+def stats(rows):
+    """macOS hides single frame times in its log, so the finest step here is the one between two HUD lines."""
+    step = [((b[0] - a[0]) / (b[1] - a[1]), b[1] - a[1], b[0] - a[0]) for a, b in zip(rows, rows[1:]) if b[1] > a[1] and b[0] > a[0]]
+    ft = sorted(1000 * s[0] for s in step)
+    return dict(frames=sum(s[1] for s in step), fps=sum(s[1] for s in step) / sum(s[2] for s in step), low=1000 / ft[-1],
+                low5=1000 / ft[min(len(ft) - 1, int(len(ft) * .95))], med=ft[len(ft) // 2],
+                metal=max(r[2] for r in rows), mem=max(r[3] for r in rows))
+
+
+def cmd_report(a):
+    f = ROOT / "bench/results.jsonl"
+    for l in f.read_text().splitlines() if f.exists() else []:
+        s = json.loads(l)
+        print("%s %-9s %-7s %6.1f FPS, worst second %5.1f, memory %d MB (Metal %d)" % (
+            s["when"], s["app"], s["backend"], s["fps"], s["low"], s["mem"], s["metal"]))
+
+
+def cmd_bench(a):
+    if not a:
+        die("usage: neogamectl bench <appid> [seconds=90] [backend ...]")
+    secs, backs = 90, []
+    for x in a[1:]:
+        if x.isdigit():
+            secs = int(x)
+        elif x in BACKENDS:
+            backs.append(x)
+        else:
+            die("unknown backend %s" % x)
+    rows = []
+    for b in backs or [None]:
+        appid, exe, prof, info, data = resolve(a[0])
+        if b:
+            prof["backend"] = b
+        b, env = plan(appid, exe, prof, info, data, hud=True)
+        print("%s: measuring %s for %d s, play as usual..." % (prof.get("name", exe.name), b, secs), flush=True)
+        t0 = time.time()
+        p = start(appid, exe, data, env, prof.get("args", []), quiet=True)
+        first = 0
+        try:
+            while time.time() - t0 < secs + (first - t0 if first else 60) and p.poll() is None:
+                time.sleep(2)
+                if not first and running(exe):
+                    first = time.time()
+        except KeyboardInterrupt:
+            pass
+        if p.poll() is None:
+            p.send_signal(signal.SIGTERM)
+            p.wait()
+        raw = hud_lines(t0)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        (ROOT / "bench").mkdir(exist_ok=True)
+        (ROOT / "bench" / ("%s-%s-%s.hud.txt" % (appid, b, stamp))).write_text("".join("%.3f %d %.1f %.1f\n" % r for r in raw))
+        if len(raw) < 5:
+            print("  too few frames were drawn")
+            continue
+        s = stats(raw)
+        s.update(backend=b, app=appid, when=stamp)
+        rows.append(s)
+        with open(ROOT / "bench/results.jsonl", "a") as f:
+            f.write(json.dumps(s) + "\n")
+        time.sleep(3)
+    if rows:
+        print("\n%-9s %6s %10s %10s %10s %10s %10s" % ("backend", "FPS", "worst 5%", "worst sec", "frame", "memory", "Metal"))
+    for s in rows:
+        print("%-9s %6.1f %10.1f %10.1f %7.1f ms %7d MB %7d MB" % (
+            s["backend"], s["fps"], s["low5"], s["low"], s["med"], s["mem"], s["metal"]))
+
+
+CMDS = dict(run=cmd_run, set=cmd_set, bench=cmd_bench, scan=cmd_scan, list=cmd_list, options=cmd_options, backends=cmd_backends, cache=cmd_cache, install=cmd_install, uninstall=cmd_uninstall, report=cmd_report, hook=cmd_hook, steam=cmd_steam, input=cmd_input)
+USAGE = """neogamectl run <appid | game.exe> [args]   start a game with the best route
+neogamectl set <appid> <backend | auto>     choose the route by hand
+neogamectl bench <appid> [seconds] [backend ...]   FPS, frame times and memory
+neogamectl report                           earlier measurements
+neogamectl options <appid>                  line for Steam -> Launch Options
+neogamectl steam [off]                       add to Steam -> Compatibility
+neogamectl input status | set | test | reset   DualSense: triggers and vibration
+neogamectl list | scan <appid> | backends | cache | install | uninstall"""
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2 or sys.argv[1] not in CMDS:
+        print(USAGE)
+        sys.exit(0 if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help") else 1)
+    sys.exit(CMDS[sys.argv[1]](sys.argv[2:]))

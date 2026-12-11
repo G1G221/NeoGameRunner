@@ -1,0 +1,9 @@
+/build/
+/out/
+.DS_Store
+__pycache__/
+*.dll
+*.dylib
+*.so
+*.exe
+/notproton/resources/

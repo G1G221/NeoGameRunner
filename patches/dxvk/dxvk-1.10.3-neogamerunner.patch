@@ -1,0 +1,182 @@
+diff --git a/src/d3d10/d3d10_interfaces.h b/src/d3d10/d3d10_interfaces.h
+index aa028ab..1d798af 100644
+--- a/src/d3d10/d3d10_interfaces.h
++++ b/src/d3d10/d3d10_interfaces.h
+@@ -7,3 +7,3 @@ struct __declspec(uuid("0803425a-57f5-4dd6-9465-a87570834a08")) ID3D10StateBlock
+ #else
+-__CRT_UUID_DECL(ID3D10StateBlock, 0x0803425a,0x57f5,0x4dd6,0x94,0x65,0xa8,0x75,0x70,0x83,0x4a,0x08);
++// provided by newer MinGW headers: __CRT_UUID_DECL(ID3D10StateBlock, 0x0803425a,0x57f5,0x4dd6,0x94,0x65,0xa8,0x75,0x70,0x83,0x4a,0x08);
+ #endif
+diff --git a/src/d3d9/d3d9_include.h b/src/d3d9/d3d9_include.h
+index 8762265..07faba0 100644
+--- a/src/d3d9/d3d9_include.h
++++ b/src/d3d9/d3d9_include.h
+@@ -81,6 +81,3 @@
+ #ifndef _MSC_VER
+-typedef struct _D3DDEVINFO_RESOURCEMANAGER
+-{
+-  char dummy;
+-} D3DDEVINFO_RESOURCEMANAGER, * LPD3DDEVINFO_RESOURCEMANAGER;
++/* newer MinGW headers define D3DDEVINFO_RESOURCEMANAGER */
+ 
+diff --git a/src/dxvk/dxvk_device.cpp b/src/dxvk/dxvk_device.cpp
+index dc12ab4..87135f0 100644
+--- a/src/dxvk/dxvk_device.cpp
++++ b/src/dxvk/dxvk_device.cpp
+@@ -174,2 +174,7 @@ namespace dxvk {
+     result.setCtr(DxvkStatCounter::GpuIdleTicks,      m_submissionQueue.gpuIdleTicks());
++    { uint32_t done, total, pending;
++      m_objects.pipelineManager().getCompileProgress(done, total, pending);
++      result.setCtr(DxvkStatCounter::PipeCacheDone,    done);
++      result.setCtr(DxvkStatCounter::PipeCacheTotal,   total);
++      result.setCtr(DxvkStatCounter::PipeAsyncPending, pending); }
+ 
+diff --git a/src/dxvk/dxvk_options.cpp b/src/dxvk/dxvk_options.cpp
+index 46f9ff4..335d0c5 100644
+--- a/src/dxvk/dxvk_options.cpp
++++ b/src/dxvk/dxvk_options.cpp
+@@ -10,4 +10,4 @@ namespace dxvk {
+     shrinkNvidiaHvvHeap   = config.getOption<Tristate>("dxvk.shrinkNvidiaHvvHeap",    Tristate::Auto);
+-    hud                   = config.getOption<std::string>("dxvk.hud", "");
+-    enableAsync           = config.getOption<bool>    ("dxvk.enableAsync",            false);
++    hud                   = config.getOption<std::string>("dxvk.hud", "compiler");
++    enableAsync           = config.getOption<bool>    ("dxvk.enableAsync",            true);
+     numAsyncThreads       = config.getOption<int32_t> ("dxvk.numAsyncThreads",        0);
+diff --git a/src/dxvk/dxvk_pipecompiler.cpp b/src/dxvk/dxvk_pipecompiler.cpp
+index 40218ac..9f92c97 100644
+--- a/src/dxvk/dxvk_pipecompiler.cpp
++++ b/src/dxvk/dxvk_pipecompiler.cpp
+@@ -45,2 +45,3 @@ namespace dxvk {
+     m_compilerQueue.push({ pipeline, state, renderPass });
++    m_pending += 1;
+     m_compilerCond.notify_one();
+@@ -72,2 +73,5 @@ namespace dxvk {
+       }
++
++      if (entry.pipeline != nullptr)
++        m_pending -= 1;
+     }
+diff --git a/src/dxvk/dxvk_pipecompiler.h b/src/dxvk/dxvk_pipecompiler.h
+index d7fcc2c..0b14b79 100644
+--- a/src/dxvk/dxvk_pipecompiler.h
++++ b/src/dxvk/dxvk_pipecompiler.h
+@@ -42,4 +42,8 @@ namespace dxvk {
+ 
++    uint32_t getPending() const { return m_pending.load(); }
++
+   private:
+ 
++    std::atomic<uint32_t>       m_pending = { 0u };
++
+     struct PipelineEntry {
+diff --git a/src/dxvk/dxvk_pipemanager.cpp b/src/dxvk/dxvk_pipemanager.cpp
+index 950efc2..bbb56ee 100644
+--- a/src/dxvk/dxvk_pipemanager.cpp
++++ b/src/dxvk/dxvk_pipemanager.cpp
+@@ -86,2 +86,13 @@ namespace dxvk {
+ 
++  void DxvkPipelineManager::getCompileProgress(uint32_t& done, uint32_t& total, uint32_t& asyncPending) const {
++    done = 0; total = 0; asyncPending = 0;
++    if (m_stateCache != nullptr) {
++      done  = m_stateCache->getDoneCount();
++      total = m_stateCache->getQueuedCount();
++    }
++    if (m_compiler != nullptr)
++      asyncPending = m_compiler->getPending();
++  }
++
++
+   void DxvkPipelineManager::stopWorkerThreads() const {
+diff --git a/src/dxvk/dxvk_pipemanager.h b/src/dxvk/dxvk_pipemanager.h
+index dad7a13..22551d0 100644
+--- a/src/dxvk/dxvk_pipemanager.h
++++ b/src/dxvk/dxvk_pipemanager.h
+@@ -93,2 +93,4 @@ namespace dxvk {
+ 
++    void getCompileProgress(uint32_t& done, uint32_t& total, uint32_t& asyncPending) const;
++
+     /**
+diff --git a/src/dxvk/dxvk_state_cache.cpp b/src/dxvk/dxvk_state_cache.cpp
+index 3cbf092..99e57ac 100644
+--- a/src/dxvk/dxvk_state_cache.cpp
++++ b/src/dxvk/dxvk_state_cache.cpp
+@@ -280,2 +280,3 @@ namespace dxvk {
+       m_workerQueue.push(item);
++      m_itemsQueued += 1;
+     }
+@@ -938,2 +939,3 @@ namespace dxvk {
+       compilePipelines(item);
++      m_itemsDone += 1;
+     }
+diff --git a/src/dxvk/dxvk_state_cache.h b/src/dxvk/dxvk_state_cache.h
+index f23c85f..f97ec8d 100644
+--- a/src/dxvk/dxvk_state_cache.h
++++ b/src/dxvk/dxvk_state_cache.h
+@@ -86,2 +86,5 @@ namespace dxvk {
+ 
++    uint32_t getQueuedCount() const { return m_itemsQueued.load(); }
++    uint32_t getDoneCount() const { return m_itemsDone.load(); }
++
+   private:
+@@ -120,2 +123,4 @@ namespace dxvk {
+     std::atomic<uint32_t>             m_workerBusy;
++    std::atomic<uint32_t>             m_itemsQueued = { 0u };
++    std::atomic<uint32_t>             m_itemsDone   = { 0u };
+     std::vector<dxvk::thread>         m_workerThreads;
+diff --git a/src/dxvk/dxvk_stats.h b/src/dxvk/dxvk_stats.h
+index 9138c7c..929d99c 100644
+--- a/src/dxvk/dxvk_stats.h
++++ b/src/dxvk/dxvk_stats.h
+@@ -28,2 +28,5 @@ namespace dxvk {
+     CsChunkCount,             ///< Submitted CS chunks
++    PipeCacheDone,            ///< State cache items compiled
++    PipeCacheTotal,           ///< State cache items queued
++    PipeAsyncPending,         ///< Async pipelines waiting
+     NumCounters,              ///< Number of counters available
+diff --git a/src/dxvk/hud/dxvk_hud_item.cpp b/src/dxvk/hud/dxvk_hud_item.cpp
+index d236287..4957a02 100644
+--- a/src/dxvk/hud/dxvk_hud_item.cpp
++++ b/src/dxvk/hud/dxvk_hud_item.cpp
+@@ -694,3 +694,6 @@ namespace dxvk::hud {
+     DxvkStatCounters counters = m_device->getStatCounters();
+-    bool doShow = counters.getCtr(DxvkStatCounter::PipeCompilerBusy);
++    m_done    = counters.getCtr(DxvkStatCounter::PipeCacheDone);
++    m_total   = counters.getCtr(DxvkStatCounter::PipeCacheTotal);
++    m_pending = counters.getCtr(DxvkStatCounter::PipeAsyncPending);
++    bool doShow = counters.getCtr(DxvkStatCounter::PipeCompilerBusy) || m_pending;
+ 
+@@ -712,6 +715,22 @@ namespace dxvk::hud {
+     if (m_show) {
+-      renderer.drawText(16.0f,
+-        { position.x, renderer.surfaceSize().height / renderer.scale() - 20.0f },
+-        { 1.0f, 1.0f, 1.0f, 1.0f },
+-        "Compiling shaders...");
++      float y = renderer.surfaceSize().height / renderer.scale() - 20.0f;
++      std::string text;
++
++      if (m_total && m_done < m_total) {
++        constexpr uint32_t barLen = 24;
++        uint32_t pct    = uint32_t((m_done * 100) / m_total);
++        uint32_t filled = uint32_t((m_done * barLen) / m_total);
++        std::string bar = std::string(filled, '#') + std::string(barLen - filled, '.');
++        text = str::format("Compiling shaders  [", bar, "]  ",
++          m_done, " / ", m_total, "  (", pct, "%)");
++        if (m_pending)
++          text += str::format("  +", m_pending, " new");
++      } else if (m_pending) {
++        text = str::format("Compiling new shaders in background: ", m_pending);
++      } else {
++        text = "Compiling shaders...";
++      }
++
++      renderer.drawText(16.0f, { position.x, y },
++        { 1.0f, 0.85f, 0.3f, 1.0f }, text);
+     }
+diff --git a/src/dxvk/hud/dxvk_hud_item.h b/src/dxvk/hud/dxvk_hud_item.h
+index 275461c..fb97d47 100644
+--- a/src/dxvk/hud/dxvk_hud_item.h
++++ b/src/dxvk/hud/dxvk_hud_item.h
+@@ -457,2 +457,3 @@ namespace dxvk::hud {
+     bool m_show = false;
++    uint64_t m_done = 0, m_total = 0, m_pending = 0;
+ 
