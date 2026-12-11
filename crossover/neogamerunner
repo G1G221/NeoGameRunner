@@ -11,7 +11,12 @@ die() { echo "error: $*" >&2; exit 1; }
 wine() { "$CX/bin/wine" --bottle "$BOTTLE" "$@"; }
 # Only this bottle: its Wine server runs from our copy of CrossOver
 steam_open() { pgrep -f "^$copy/bin/wineserver" >/dev/null && pgrep -f '^C:.*[Ss]team\.exe' >/dev/null; }
-screen() { osascript -l JavaScript -e 'ObjC.import("AppKit"); var f=$.NSScreen.screens.objectAtIndex(0).frame.size; Math.round(f.width)+" "+Math.round(f.height)' 2>/dev/null || echo 1408 881; }
+# Size of the main display, in the points games see (1408 881 on a MacBook Neo, 1512 982 on a 14" MacBook Pro, and so on)
+screen() {
+  osascript -l JavaScript -e 'ObjC.import("AppKit"); var f=$.NSScreen.screens.objectAtIndex(0).frame.size; Math.round(f.width)+" "+Math.round(f.height)' 2>/dev/null ||
+    python3 -I -c 'import ctypes as c; g=c.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"); g.CGMainDisplayID.restype=c.c_uint32; g.CGDisplayPixelsWide.restype=g.CGDisplayPixelsHigh.restype=c.c_size_t; d=g.CGMainDisplayID(); print(g.CGDisplayPixelsWide(d), g.CGDisplayPixelsHigh(d))' 2>/dev/null ||
+    echo 1280 800
+}
 
 prepare() {   # settings that can only be written while Steam is closed
   local wh cs u
@@ -45,9 +50,9 @@ start_steam() {   # waits until Steam has signed in
 play() {   # play <appid> <w> <h>
   wine --cx-app "$S" -silent -applaunch $1 -windowed -noborder -w $2 -h $3 >> "$log" 2>&1
 }
-# CS2_EXTERNAL_MODE=1152x864: that mode on an external main screen until CS2 quits
+# CS2_EXTERNAL_MODE=1920x1080: that mode on an external main screen until CS2 quits
 mode=${CS2_EXTERNAL_MODE:-}
-[[ -z $mode || $mode =~ ^[0-9]+x[0-9]+$ ]] || die "CS2_EXTERNAL_MODE looks like 1152x864"
+[[ -z $mode || $mode =~ ^[0-9]+x[0-9]+$ ]] || die "CS2_EXTERNAL_MODE looks like 1920x1080"
 if [ -n "$mode" ] && [ "$(osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); $.CGDisplayIsBuiltin($.CGMainDisplayID())?1:0' 2>/dev/null)" != 0 ]; then mode=; fi
 
 case ${1:-} in

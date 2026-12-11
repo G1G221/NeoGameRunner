@@ -5,7 +5,7 @@ set -euo pipefail
 case ${1:-} in
   notproton)
     ! pgrep -f "^$NP/.*/wineserver" >/dev/null || die "close all games first"
-    R="$NP/runners/crossover-$TESTED-fex/CrossOver/lib"
+    R=$(cat "$NEO/notproton-runner" 2>/dev/null || find_runner)/lib
     for f in "$R"/aarch64/libMoltenVK.dylib "$R"/dxvk/{i386,x86_64}-windows/d3d9.dll; do
       [ ! -f "$f.neogame-orig" ] || { mv -f "$f.neogame-orig" "$f"; echo "restored $f"; }
     done
@@ -13,6 +13,7 @@ case ${1:-} in
     rm -rf "$NP/dxmt-variants/dxmt-metal4" "$NP/dxmt-variants/dxmt-metal4-x64"
     python3 "$REPO/notproton/neogamectl" steam off
     python3 "$REPO/notproton/neogamectl" uninstall
+    rm -f "$NEO/notproton-runner" "$NEO/notproton-build"
     echo "Restart Steam. For each game that used NeoGameRunner, choose NotProton again." ;;
   crossover)
     [ -f "$NEO/crossover/.neogamerunner" ] || die "nothing to remove"

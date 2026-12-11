@@ -3,10 +3,11 @@
 # Undo: ./scripts/uninstall.sh notproton
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
-need_neo_mac; need_built
-RUNNER="$NP/runners/crossover-$TESTED-fex/CrossOver"
-[ -d "$RUNNER" ] || die "NotProton's FEX runner $TESTED was not found. Install NotProton, choose CrossOver Preview (FEX) and start one game first.
-Only this build has been tested. Yours: $(ls "$NP/runners" 2>/dev/null | tr '\n' ' ')"
+need_apple_silicon; need_built
+RUNNER=$(find_runner)
+[ -n "$RUNNER" ] && [ -d "$RUNNER/lib/wine" ] || die "NotProton's CrossOver (FEX) runner was not found in $NP/runners. Install NotProton, choose CrossOver Preview (FEX) in it and start one game first"
+say "NotProton runner: $RUNNER"
+check_build "$RUNNER"
 ! pgrep -f "^$NP/.*/wineserver" >/dev/null || die "close all games first"
 replace() {   # replace <our file> <their file>
   [ ! -f "$2" ] || [ -f "$2.neogame-orig" ] || cp -c "$2" "$2.neogame-orig"
@@ -33,5 +34,7 @@ for p in ddraw d3d8; do   # 32-bit only; NotProton wants a 64-bit file too, so i
   d="$REPO/notproton/resources/variants/neo-$p"; mkdir -p "$d/aarch64-windows"; cp -R "$OUT/old/neo-$p/" "$d/"
   cp "$RUNNER/lib/wine/aarch64-windows/$p.dll" "$d/aarch64-windows/"
 done
+echo "$RUNNER" > "$NEO/notproton-runner"            # for uninstall.sh
+echo "$(cx_build "$RUNNER")-fex" > "$NEO/notproton-build"   # for neogamectl: the parts belong to this build
 python3 "$REPO/notproton/neogamectl" install
 python3 "$REPO/notproton/neogamectl" steam

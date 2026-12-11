@@ -9,11 +9,30 @@ CACHE = HOME / "Library/Caches/NeoGameCache"
 STEAM = Path(os.environ.get("NEO_STEAM") or HOME / "Library/Application Support/Steam")
 APPS = STEAM / "steamapps"
 NP = Path(os.environ.get("NEO_NOTPROTON") or HOME / "Library/Application Support/notproton")
-TOOL = STEAM / "compatibilitytools.d/notproton-fex-41073"
 EXT = Path(os.environ.get("NEO_HOME") or HOME / "Library/Application Support/NeoGameRunner")   # profiles, and prefixes of games that are not from Steam
-BUILD = "27.0.0.41073-fex"
+
+
+def _np_tool():
+    """NotProton's own FEX tool in Steam (notproton-fex-<build>): the newest, unless NEO_NP_TOOL names one."""
+    if os.environ.get("NEO_NP_TOOL"):
+        return Path(os.environ["NEO_NP_TOOL"])
+    found = sorted(STEAM.glob("compatibilitytools.d/notproton-fex-[0-9]*"), key=lambda p: int(re.sub(r"\D", "", p.name) or 0))
+    return found[-1] if found else STEAM / "compatibilitytools.d/notproton-fex-41073"
+
+
+def _read(p):
+    try:
+        return Path(p).read_text().strip()
+    except OSError:
+        return ""
+
+
+TOOL = _np_tool()
+BUILD = _read(EXT / "notproton-build") or _read(TOOL / "build") or "27.0.0.41073-fex"   # the CrossOver build our parts were installed for
 RAM_MB = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >> 20
-MEM_MB = RAM_MB * 9 // 16                                  # video memory the game is told about: 4.5 GB on an 8 GB Mac
+MEM_MB = min(RAM_MB * 9 // 16, 16384)                      # video memory the game is told about: 4.5 GB on an 8 GB Mac, 9 GB on 16 GB
+D3D9_MB = 2048 if RAM_MB <= 8192 else 4096                 # the most a 32-bit DirectX 9 game can use anyway is 4 GB
+THREADS = str(int(os.environ.get("NEO_THREADS") or min(12, max(2, (os.cpu_count() or 6) - 2))))   # shader compiler threads: 4 on a 6-core Neo
 LAYERS = ("dxvk", "dxmt", "dx12", "vulkan", "metal")
 
 # Backends. "variants": NotProton runner variants; a missing one means the backend isn't built here.
@@ -306,9 +325,9 @@ def seed_caches(appid, exe):
 
 
 def write_dxvk_conf(appid, exe, prof):
-    conf = {"dxvk.enableAsync": "True", "dxvk.numCompilerThreads": "4", "dxvk.numAsyncThreads": "4",
+    conf = {"dxvk.enableAsync": "True", "dxvk.numCompilerThreads": THREADS, "dxvk.numAsyncThreads": THREADS,
             "d3d9.maxFrameLatency": "1", "d3d9.presentInterval": "0", "dxgi.maxFrameLatency": "1",
-            "dxgi.maxDeviceMemory": str(MEM_MB), "dxgi.maxSharedMemory": "512", "d3d9.maxAvailableMemory": "2048"}
+            "dxgi.maxDeviceMemory": str(MEM_MB), "dxgi.maxSharedMemory": "512", "d3d9.maxAvailableMemory": str(D3D9_MB)}
     for d in (Path(exe).parent.parent, Path(exe).parent):    # the game's own dxvk.conf stays in force
         f = d / "dxvk.conf"
         if f.is_file() and str(f).startswith(str(APPS / "common")):
@@ -365,7 +384,7 @@ def plan(appid, exe, prof, info, data, hud=False):
 
 
 def chip():
-    return subprocess.run(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip() or "Apple A18 Pro"
+    return subprocess.run(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip() or "Apple GPU"
 
 
 # ---------- screen ----------
@@ -860,10 +879,7 @@ graphics_backends = auto dxvk dxmt wined3d
 [NOTPROTON_ENV_DXMT_VRAM_MB]
 label = Video memory the game is told about (DXMT on Metal 4)
 type = choice
-choice = 1024=1 GB
-choice = 1536=1.5 GB
-choice = 2048=2 GB
-choice = 3072=3 GB
+%s
 compatible_with = neogamerunner
 graphics_backends = auto dxvk dxmt wined3d
 [NOTPROTON_ENV_DXVK_FRAME_RATE]
@@ -889,7 +905,9 @@ PANEL_NAMES = [("dxvk", "DXVK (DX9, 10, 11)"), ("dxmt", "DXMT (DX10, 11)"), ("dx
 
 def write_panel():
     (NP / "plugins").mkdir(exist_ok=True)
-    (NP / "plugins/neogame-panel.conf").write_text(PANEL % "\n".join("choice = %s=%s" % x for x in PANEL_NAMES if usable(x[0])))
+    vram = [mb for mb in (1024, 1536, 2048, 3072, 4096, 6144, 8192) if mb <= max(3072, RAM_MB * 3 // 8)]   # memory is shared with the Mac: up to 3 GB on 8 GB, 6 GB on 16 GB
+    (NP / "plugins/neogame-panel.conf").write_text(PANEL % ("\n".join("choice = %s=%s" % x for x in PANEL_NAMES if usable(x[0])),
+                                                           "\n".join("choice = %d=%g GB" % (mb, mb / 1024) for mb in vram)))
 
 
 def cmd_steam(a):

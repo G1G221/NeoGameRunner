@@ -6,7 +6,7 @@
 #   ./scripts/build.sh vkd3d           only on request: the spare DirectX 12 path (vkd3d-proton), for NotProton
 set -Eeuo pipefail
 . "$(dirname "$0")/common.sh"
-need_neo_mac
+need_apple_silicon
 WORK=${NEO_WORK:-$REPO/build}; mkdir -p "$WORK" "$OUT"
 MESA_REPO=${NEO_MESA_REPO:-https://gitlab.freedesktop.org/mesa/mesa.git}
 MESA_COMMIT=e9509d32726458d6521364056607d3b12cfe29c4
@@ -26,6 +26,9 @@ sdk=$(xcrun --show-sdk-version 2>/dev/null || echo 0)
 command -v brew >/dev/null || [ ! -x /opt/homebrew/bin/brew ] || eval "$(/opt/homebrew/bin/brew shellenv)"
 command -v brew >/dev/null || die "Homebrew is missing. Install it from https://brew.sh, then open a new Terminal window"
 BREW=$(brew --prefix)
+# A Mac moved over from an Intel Mac can still have the Intel Homebrew in /usr/local: its tools can't build for Apple Silicon
+[ "$BREW" != /usr/local ] || [ ! -x /opt/homebrew/bin/brew ] || { eval "$(/opt/homebrew/bin/brew shellenv)"; BREW=$(brew --prefix); }
+[ "$BREW" != /usr/local ] || die "this Homebrew is the Intel one (/usr/local). Install the Apple Silicon one from https://brew.sh (it goes to /opt/homebrew), then open a new Terminal window"
 missing=; for p in $PACKAGES; do [ -d "$BREW/opt/$p" ] || missing="$missing $p"; done
 if [ "${1:-}" = deps ]; then
   [ -n "$missing" ] || { say "all packages are already installed"; exit 0; }
@@ -33,10 +36,12 @@ if [ "${1:-}" = deps ]; then
 fi
 [ -z "$missing" ] || die "some packages are missing:$missing
 Run this first: ./scripts/build.sh deps"
-WINE_UNIX="$CX/lib/wine/aarch64-unix"
-[ -f "$WINE_UNIX/ntdll.so" ] || WINE_UNIX="$NP/runners/crossover-$TESTED-fex/CrossOver/lib/wine/aarch64-unix"
-[ -f "$WINE_UNIX/ntdll.so" ] || die "CrossOver Preview (ARM64) was not found at $CX
+WINE_CX=$CX
+[ -f "$WINE_CX/lib/wine/aarch64-unix/ntdll.so" ] || WINE_CX=$(find_runner)
+[ -n "$WINE_CX" ] && [ -f "$WINE_CX/lib/wine/aarch64-unix/ntdll.so" ] || die "CrossOver Preview (ARM64) was not found at $CX
 Put it in Applications, or set NEO_CROSSOVER to its SharedSupport/CrossOver folder"
+WINE_UNIX="$WINE_CX/lib/wine/aarch64-unix"
+say "$(sysctl -n machdep.cpu.brand_string), $RAM_GB GB, $CPUS cores, macOS $(sw_vers -productVersion), CrossOver $(cx_build "$WINE_CX" || echo '?')"
 free=$(df -g "$WORK" | awk 'NR==2 {print $4}')
 [ "$free" -ge 10 ] || die "only $free GB of disk space is free, 10 GB is needed"
 trap 'echo "error: the build stopped at: ${part:-start}. Please report it with the last 30 lines above: https://github.com/G1G221/NeoGameRunner/issues" >&2' ERR
@@ -112,6 +117,7 @@ build_dxmt() {
   clang -O2 -arch arm64 -mmacosx-version-min=26.0 -dynamiclib -fvisibility=hidden -Wno-unused-function "$REPO/src/dxmt-metal4/dxmt_metal4.m" -o "$o/aarch64-unix/winemetal.so" \
     -install_name @rpath/winemetal.so "-Wl,-needed_library,$W/winemac.so" "-Wl,-needed_library,$W/ntdll.so" -Wl,-rpath,@loader_path/ -Wl,-rpath,@loader_path/../../ \
     -framework Foundation -framework Metal -framework MetalFX -framework QuartzCore
+  cx_build "$WINE_CX" > "$OUT/crossover-build" || true   # winemetal.so is tied to this build's Wine
 }
 
 build_old() {
@@ -119,7 +125,7 @@ build_old() {
   checkout "${NEO_CNC_REPO:-https://github.com/FunkyFr3sh/cnc-ddraw.git}" 279a057ee7e1e4d584b56141c014ab01f3c6ee6d "$WORK/cnc-ddraw"
   checkout "${NEO_D3D8_REPO:-https://github.com/crosire/d3d8to9.git}" 3017d01f15d6f6918886fa2bcaea869cf8987341 "$WORK/d3d8to9"
   mkdir -p "$OUT"/old/{neo-ddraw,neo-d3d8}/i386-windows
-  ( cd "$WORK/cnc-ddraw"; make -j4 >/dev/null 2>"$WORK/cnc-ddraw.log" || { cat "$WORK/cnc-ddraw.log"; exit 1; }; cp ddraw.dll "$OUT/old/neo-ddraw/i386-windows/" )
+  ( cd "$WORK/cnc-ddraw"; make -j$CPUS >/dev/null 2>"$WORK/cnc-ddraw.log" || { cat "$WORK/cnc-ddraw.log"; exit 1; }; cp ddraw.dll "$OUT/old/neo-ddraw/i386-windows/" )
   ( cd "$WORK/d3d8to9"
     i686-w64-mingw32-g++ -O2 -std=c++17 -w -DD3D8TO9NOLOG -shared -static -s -Isource -Ires -o d3d8.dll source/*.cpp res/d3d8.def -Wl,--enable-stdcall-fixup -ld3d9 -lgdi32
     cp d3d8.dll "$OUT/old/neo-d3d8/i386-windows/" )

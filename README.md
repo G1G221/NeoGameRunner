@@ -1,6 +1,6 @@
 # NeoGameRunner
 
-**Windows games on the MacBook Neo, with no Rosetta.** [Русская версия](README.ru.md)
+**Windows games on Apple Silicon Macs (M1 to M5, MacBook Neo), with no Rosetta.** [Русская версия](README.ru.md)
 
 [![Counter-Strike 2, warm-up: 119 fps](docs/screenshots/cs2.jpg)](docs/screenshots/cs2.jpg)
 
@@ -35,7 +35,25 @@ What we changed:
 - **KosmicKrisp**, Mesa's Vulkan driver, gets wireframe mode (DXVK needs it), a shader cache on disk and Direct display output.
 - **DXMT** runs on Metal 4 and frees shader memory: 7.1 GB → 5.3 GB in CS2.
 
-Nothing here is a finished app. It is a set of patches, build scripts and launchers, tested on **one** Mac: MacBook Neo, A18 Pro, 8 GB, macOS 27.2, CrossOver Preview 27.0.0.41073. On other Macs and builds it may not work.
+Nothing here is a finished app. It is a set of patches, build scripts and launchers. It was made and tested on a MacBook Neo (A18 Pro, 8 GB, macOS 27.2, CrossOver Preview 27.0.0.41073), but nothing in it is tied to that Mac: the scripts look at yours and set things to match.
+
+- **Chip:** any Apple Silicon, M1 to M5 and Neo. Shader compiling uses all cores but two (4 on a 6-core Neo, 8 on a 10-core M1 Pro, 12 at most).
+- **Memory:** the video memory games are told about follows your RAM: 4.5 GB on 8 GB, 9 GB on 16 GB, up to 16 GB.
+- **Screen:** games are sized to your main display, built-in or external, whatever its resolution.
+- **CrossOver:** other Preview builds work with a warning; NotProton's newest runner is found by itself.
+
+Other Macs are not confirmed yet: [tell us how it went](#help-wanted-other-macs).
+
+## What you need
+
+| | |
+|---|---|
+| Mac | Apple Silicon: M1, M2, M3, M4, M5 (any version: Air, Pro, Max, Ultra, mini, iMac, Studio) or MacBook Neo. Not Intel |
+| macOS | 26 or newer (Metal 4) |
+| Memory | 8 GB works; with 16 GB and more, heavy games have more room |
+| Disk | about 10 GB free for the build |
+| Tools | Apple's command line tools (`xcode-select --install`) and [Homebrew](https://brew.sh) for Apple Silicon (in `/opt/homebrew`) |
+| CrossOver | CrossOver Preview for ARM64, your own licence |
 
 ## Pick your route
 
@@ -52,7 +70,7 @@ You can install both.
 ### VAC: read this first
 
 - **Route A never works on VAC servers.** NotProton changes Steam's client library in memory, so VAC refuses the connection. No setting here changes that.
-- **Route B is the real Windows Steam.** CS2 on VAC servers has worked for us. But our DXVK and DXMT are modified graphics libraries, and nobody can promise how VAC treats them. **You play at your own risk, up to a ban.** To avoid that risk, play in a plain CrossOver bottle without NeoGameRunner.
+- **Route B is the real Windows Steam.** CS2 on VAC servers has worked for us. NotProton's developer says modified graphics libraries such as DXVK and DXMT are not a VAC ban risk, and that matches our experience. It is **not an official guarantee from Valve**. If you want no doubt at all, play VAC games in a plain CrossOver bottle without NeoGameRunner.
 - This project does not hide anything from VAC and will not help to get around it.
 
 ## Install
@@ -73,7 +91,7 @@ git clone https://github.com/G1G221/NeoGameRunner.git
 ./scripts/build.sh deps
 ```
 
-It installs only what is missing. Keep it installed: the driver uses `spirv-tools` while games run.
+It installs only what is missing. Keep it installed: the driver uses `spirv-tools` while games run. On a Mac moved over from an Intel Mac, make sure it is the Apple Silicon Homebrew in `/opt/homebrew`; the script tells you if it is not.
 
 **4. Build.**
 
@@ -81,7 +99,7 @@ It installs only what is missing. Keep it installed: the driver uses `spirv-tool
 ./scripts/build.sh
 ```
 
-If something is missing, it says what and stops before it starts.
+If something is missing, it says what and stops before it starts. Early on it prints a line with your chip, memory, cores and CrossOver build: put it in any report.
 
 Now do A or B.
 
@@ -129,12 +147,26 @@ Always start Steam with this command. From CrossOver's own window its web helper
 | TF2: 5 fps in the menu or console | `neogamerunner tf2-fix` (sets `engine_no_focus_sleep 0`) |
 | TF2: still slow in the menu | `neogamerunner tf2-fix --friends` hides the friends list in the menu. **Not confirmed yet.** Undo: `tf2-unfix` |
 | CS2: black or cropped in fullscreen | start it with `neogamerunner cs2`: a borderless window the size of the screen |
-| CS2 on an external monitor is slow | `CS2_EXTERNAL_MODE=1152x864 neogamerunner cs2` (a mode your monitor has) |
+| CS2 on an external monitor is slow | `CS2_EXTERNAL_MODE=1920x1080 neogamerunner cs2` (any mode your monitor has; a lower one is faster) |
 | Mouse feels wrong | the installer turns Windows mouse acceleration off in the bottle, and `steam`, `cs2` and `tf2` turn Steam's overlay off. Leave that overlay off |
 | The game ignores KosmicKrisp | close Vulkan Configurator: its settings win while it is open |
 | Black spots with Metal 4 | `DXMT_METAL4_SAFE=1` (slower); `DXMT_METAL4=0` goes back to Metal 3 |
 
 Don't delete the shader caches: without them games stutter until everything is compiled again.
+
+### Setup messages
+
+| Message | What to do |
+|---|---|
+| this needs a Mac with Apple Silicon | Intel Macs can't run this; there is no way around it |
+| this Terminal runs under Rosetta | Quit Terminal. In Finder: Applications → Utilities → Terminal → Get Info, untick **Open using Rosetta**. Run the command again |
+| this Homebrew is the Intel one | Install Homebrew again from [brew.sh](https://brew.sh) in a Terminal without Rosetta, open a new window, run `./scripts/build.sh deps` |
+| macOS 26 or newer is needed / tools are too old | update macOS, then Apple's command line tools in System Settings → General → Software Update |
+| CrossOver … has not been tried yet | only a warning. If games crash at start, [report it](https://github.com/G1G221/NeoGameRunner/issues/new/choose) with the build number |
+| the parts were built against another CrossOver | CrossOver or NotProton was updated: run `./scripts/build.sh dxmt`, then the install script of your route again |
+| NotProton's runner was not found | in NotProton choose CrossOver Preview (FEX) and start one game once, then try again |
+
+Settings you can change for any script: `NEO_THREADS=6` (shader compiler threads), `NEO_CROSSOVER=<…>/SharedSupport/CrossOver` (CrossOver somewhere else), `NEO_RUNNER=<…>/runners/crossover-<build>-fex/CrossOver` (a NotProton runner by hand), `NEO_BOTTLE=MyBottle` (another bottle name).
 
 ## Measured on our Mac
 
@@ -150,7 +182,7 @@ What we saw while playing, not a benchmark.
 
 ## Help wanted: other Macs
 
-All of this was tested on one MacBook Neo. If you have an M1 to M5 or another Neo, please [send your result](https://github.com/G1G221/NeoGameRunner/issues/new/choose): Mac, macOS, game, fps, what broke. "It works" and "it doesn't even build" both help.
+All of this was tested on one MacBook Neo. If you have an M1 to M5 (any version) or another Neo, please [send your result](https://github.com/G1G221/NeoGameRunner/issues/new/choose): Mac, macOS, game, fps, what broke. "It works" and "it doesn't even build" both help.
 
 ## Uninstall
 

@@ -3,11 +3,10 @@
 # /Applications is not changed. Undo: ./scripts/uninstall.sh crossover
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
-need_neo_mac; need_built
+need_apple_silicon; need_built
 [ -x "$CX/bin/cxbottle" ] || die "CrossOver Preview not found at $CX"
 [ -d "$CX/lib/wine/aarch64-windows" ] || die "this CrossOver has no ARM64 Wine. You need CrossOver Preview for Apple Silicon"
-v=$(plutil -extract CFBundleVersion raw "$CX/../../Info.plist" 2>/dev/null || echo unknown)
-[ "$v" = $TESTED ] || [ -n "${NEO_FORCE:-}" ] || die "CrossOver $v has not been tested, only $TESTED. To try anyway: NEO_FORCE=1 $0"
+check_build "$CX"
 copy="$NEO/crossover"
 [ ! -e "$copy" ] || [ -f "$copy/.neogamerunner" ] || die "$copy exists and was not made by this script"
 [ ! -d "$BOTTLES/$BOTTLE" ] || [ -f "$BOTTLES/$BOTTLE/.neogamerunner" ] || die "a bottle named $BOTTLE already exists. Pick another name: NEO_BOTTLE=MyBottle $0"
@@ -29,7 +28,7 @@ for a in i386 aarch64; do
 done
 mkdir -p "$NEO/cache" "$NEO/bin"
 cp "$REPO/crossover/"* "$OUT/bin/gamescreen" "$NEO/bin/"
-[ -f "$NEO/dxvk.conf" ] || cp "$REPO/crossover/dxvk.conf" "$NEO/dxvk.conf"
+[ -f "$NEO/dxvk.conf" ] || sed "s/= 4$/= $THREADS/" "$REPO/crossover/dxvk.conf" > "$NEO/dxvk.conf"   # threads: this Mac's cores
 rm -f "$NEO/bin/dxvk.conf"
 
 if [ ! -d "$BOTTLES/$BOTTLE" ]; then
@@ -38,15 +37,14 @@ if [ ! -d "$BOTTLES/$BOTTLE" ]; then
   touch "$BOTTLES/$BOTTLE/.neogamerunner"
 fi
 grep -q '^"WineArch" = "arm64"' "$BOTTLES/$BOTTLE/cxbottle.conf" || die "the bottle is not arm64"
-mem=$(($(sysctl -n hw.memsize) / 1073741824))
-python3 -I - "$BOTTLES/$BOTTLE/cxbottle.conf" "$copy" "$NEO" "$mem" <<'P'
+python3 -I - "$BOTTLES/$BOTTLE/cxbottle.conf" "$copy" "$NEO" "$RAM_GB" <<'P'
 import sys, re
 conf, copy, neo, mem = sys.argv[1:]
 want = {"CX_ROOT": copy, "CX_GRAPHICS_BACKEND": "dxmt", "DXVK_STATE_CACHE_PATH": "Z:" + neo + "/cache",
         "DXVK_LOG_PATH": "Z:" + neo + "/cache", "DXVK_CONFIG_FILE": "Z:" + neo + "/dxvk.conf",
         "VK_DRIVER_FILES": neo + "/kosmickrisp/kosmickrisp_icd.json"}
 if int(mem) <= 8:
-    want["DXMT_VRAM_MB"] = "2048"                 # what games are told about video memory on an 8 GB Mac
+    want["DXMT_VRAM_MB"] = "2048"                 # what games are told about video memory on an 8 GB Mac; with more, DXMT's own figure
 s = open(conf, encoding="utf8").read()
 for k in want:
     s = re.sub(r'(?m)^"%s" = .*\n' % k, "", s)

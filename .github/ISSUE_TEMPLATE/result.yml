@@ -6,7 +6,7 @@ body:
     id: mac
     attributes:
       label: Mac, chip and memory / Модель, чип и память
-      placeholder: MacBook Air M1, 8 GB
+      placeholder: "MacBook Pro M1 Pro, 16 GB"
     validations:
       required: true
   - type: input
@@ -35,11 +35,11 @@ body:
     id: game
     attributes:
       label: Game and fps / Игра и fps
-      placeholder: "Team Fortress 2, 1408x881, about 80 fps"
+      placeholder: "Team Fortress 2, 1512x982, about 80 fps"
   - type: textarea
     id: details
     attributes:
       label: What worked, what broke / Что работает, что сломалось
-      description: For a failed build, paste the last 30 lines. Remove your name and Steam login first. / Если сборка упала, вставь последние 30 строк. Сначала убери своё имя и логин Steam.
+      description: For a failed build, paste the last 30 lines (build.sh prints a line with your chip, memory and CrossOver: include it). Remove your name and Steam login first. / Если сборка упала, вставь последние 30 строк (build.sh печатает строку с чипом, памятью и CrossOver: добавь её). Сначала убери своё имя и логин Steam.
     validations:
       required: true
