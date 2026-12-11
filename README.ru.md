@@ -46,29 +46,31 @@
 
 ## Установка
 
-Нужно около 10 ГБ свободного места и час времени, в основном на ожидание.
+Нужно около 10 ГБ свободного места и полчаса, в основном на скачивание инструментов. Сама сборка у нас заняла 4 минуты.
 
 **1. CrossOver Preview.** Скачай сборку ARM64 в Preview Center у CodeWeavers ([что это](https://www.codeweavers.com/blog/mjohnson/2026/7/31/crossover-preview-the-right-to-bear-arm64-on-mac)) и положи в «Программы». Лицензия нужна своя, CrossOver сюда не входит.
 
-**2. Инструменты.** Поставь [Homebrew](https://brew.sh), потом в Терминале:
-
-```bash
-brew install bison cmake glslang libclc llvm meson mingw-w64 ninja pkgconf python@3.15 spirv-headers spirv-llvm-translator spirv-tools vulkan-headers vulkan-loader
-```
-
-Не удаляй их потом: драйверу во время игры нужен `spirv-tools`.
-
-**3. Этот проект.** Нажми вверху **Code → Download ZIP** и распакуй, или:
+**2. Этот проект.** Нажми вверху **Code → Download ZIP** и распакуй, или:
 
 ```bash
 git clone https://github.com/G1G221/NeoGameRunner.git
 ```
 
-**4. Сборка.** В папке проекта:
+**3. Инструменты.** Поставь [Homebrew](https://brew.sh), потом в папке проекта:
+
+```bash
+./scripts/build.sh deps
+```
+
+Скрипт поставит только то, чего не хватает. Не удаляй это потом: драйверу во время игры нужен `spirv-tools`.
+
+**4. Сборка.**
 
 ```bash
 ./scripts/build.sh
 ```
+
+Если чего-то не хватает, скрипт скажет, чего именно, и остановится ещё до начала.
 
 Дальше вариант A или B.
 
@@ -134,6 +136,10 @@ git clone https://github.com/G1G221/NeoGameRunner.git
 | Call of Duty: Black Ops II | A, DXMT | 60 |
 | Counter-Strike 2, онлайн, «Напарники» (Wingman) | B, DXMT Metal 4 | около 70, иногда подлагивает |
 | Team Fortress 2 | B, DXVK | 80–90 |
+
+## Нужна помощь: другие маки
+
+Всё проверено на одном MacBook Neo. Если у тебя мак с M1–M5 или другой Neo, [пришли свой результат](https://github.com/G1G221/NeoGameRunner/issues/new/choose): модель, macOS, игра, fps, что сломалось. Полезно и «работает», и «даже не собралось».
 
 ## Удаление
 

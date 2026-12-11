@@ -1,0 +1,45 @@
+name: My result / Мой результат
+description: How a game or the build went on your Mac. Both success and failure help. / Как прошла игра или сборка на твоём маке
+title: "[Mac, game]: "
+body:
+  - type: input
+    id: mac
+    attributes:
+      label: Mac, chip and memory / Модель, чип и память
+      placeholder: MacBook Air M1, 8 GB
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version / Версия macOS
+      placeholder: "27.2"
+    validations:
+      required: true
+  - type: dropdown
+    id: route
+    attributes:
+      label: Route / Вариант
+      options:
+        - A. NotProton
+        - B. CrossOver
+        - It didn't build or install / Не собралось или не установилось
+    validations:
+      required: true
+  - type: input
+    id: crossover
+    attributes:
+      label: CrossOver Preview version / Версия CrossOver Preview
+      placeholder: 27.0.0.41073
+  - type: input
+    id: game
+    attributes:
+      label: Game and fps / Игра и fps
+      placeholder: "Team Fortress 2, 1408x881, about 80 fps"
+  - type: textarea
+    id: details
+    attributes:
+      label: What worked, what broke / Что работает, что сломалось
+      description: For a failed build, paste the last 30 lines. Remove your name and Steam login first. / Если сборка упала, вставь последние 30 строк. Сначала убери своё имя и логин Steam.
+    validations:
+      required: true

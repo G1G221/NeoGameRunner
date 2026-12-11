@@ -12,7 +12,8 @@ NP = Path(os.environ.get("NEO_NOTPROTON") or HOME / "Library/Application Support
 TOOL = STEAM / "compatibilitytools.d/notproton-fex-41073"
 EXT = Path(os.environ.get("NEO_HOME") or HOME / "Library/Application Support/NeoGameRunner")   # profiles, and prefixes of games that are not from Steam
 BUILD = "27.0.0.41073-fex"
-MEM_MB = 4608                                              # video memory the game is told about (8 GB Mac)
+RAM_MB = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >> 20
+MEM_MB = RAM_MB * 9 // 16                                  # video memory the game is told about: 4.5 GB on an 8 GB Mac
 LAYERS = ("dxvk", "dxmt", "dx12", "vulkan", "metal")
 
 # Backends. "variants": NotProton runner variants; a missing one means the backend isn't built here.
@@ -363,6 +364,10 @@ def plan(appid, exe, prof, info, data, hud=False):
     return b, env
 
 
+def chip():
+    return subprocess.run(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip() or "Apple A18 Pro"
+
+
 # ---------- screen ----------
 def screen_size():
     """Size of the main display right now, as a game sees it."""
@@ -425,7 +430,7 @@ def fit_screen(appid, exe, prof, data, b, api):
     if appid == "42700":
         edit(exe.parent / "players/config.cfg", sub((r'^seta r_mode "[^"]*"', 'seta r_mode "%s"' % size), (r'^seta r_fullscreen "[^"]*"', 'seta r_fullscreen "1"'),
              # the name the game stored last time: another one makes it ask about "changed hardware" behind its own window
-             (r'^seta sys_gpu "(?:Apple A18 Pro|NVIDIA GeForce 8800 GTX)"', 'seta sys_gpu "%s"' % ("Apple A18 Pro" if b == "dxvk" else "NVIDIA GeForce 8800 GTX"))))
+             (r'^seta sys_gpu "(?:Apple [^"]+|NVIDIA GeForce 8800 GTX)"', 'seta sys_gpu "%s"' % (chip() if b == "dxvk" else "NVIDIA GeForce 8800 GTX"))))
     elif appid == "4500":
         edit(game / "STALKER Shadow of Chernobyl/_appdata_/user.ltx", sub((r"^vid_mode \S+", "vid_mode " + size), (r"^rs_fullscreen \S+", "rs_fullscreen on")))
     elif appid == "6860":

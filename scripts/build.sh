@@ -1,9 +1,10 @@
 #!/bin/bash
 # Builds everything into out/. Downloads the sources of Mesa, DXVK and the dxvk-async patch, and the official DXMT release.
+#   ./scripts/build.sh deps            first: install the Homebrew packages it needs
 #   ./scripts/build.sh                 everything
 #   ./scripts/build.sh kosmickrisp     one part: kosmickrisp, shim, dxvk, dxmt, old (DirectDraw and DirectX 8), tools
 #   ./scripts/build.sh vkd3d           only on request: the spare DirectX 12 path (vkd3d-proton), for NotProton
-set -euo pipefail
+set -Eeuo pipefail
 . "$(dirname "$0")/common.sh"
 need_neo_mac
 WORK=${NEO_WORK:-$REPO/build}; mkdir -p "$WORK" "$OUT"
@@ -17,10 +18,28 @@ DXMT_URL=https://github.com/3Shain/dxmt/releases/download/v0.81/dxmt-v0.81.tar.g
 DXMT_SHA=476e59eccd974c3dc74510ea8a9d8d923684414ff1a67c3c76d919cc05eccbe3
 PACKAGES="bison cmake glslang libclc llvm meson mingw-w64 ninja pkgconf python@3.15 spirv-headers spirv-llvm-translator spirv-tools vulkan-headers vulkan-loader"
 
-command -v brew >/dev/null || die "install Homebrew first: https://brew.sh"
+# Everything that is missing is found now, not halfway through
+[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ] || die "macOS 26 or newer is needed (Metal 4). Yours: $(sw_vers -productVersion)"
+xcode-select -p >/dev/null 2>&1 || die "Apple's command line tools are missing. Run: xcode-select --install"
+sdk=$(xcrun --show-sdk-version 2>/dev/null || echo 0)
+[ "${sdk%%.*}" -ge 26 ] || die "Apple's command line tools are too old (SDK $sdk, 26 or newer is needed). Update them in System Settings, General, Software Update"
+command -v brew >/dev/null || [ ! -x /opt/homebrew/bin/brew ] || eval "$(/opt/homebrew/bin/brew shellenv)"
+command -v brew >/dev/null || die "Homebrew is missing. Install it from https://brew.sh, then open a new Terminal window"
 BREW=$(brew --prefix)
 missing=; for p in $PACKAGES; do [ -d "$BREW/opt/$p" ] || missing="$missing $p"; done
-[ -z "$missing" ] || die "missing packages. Run: brew install$missing"
+if [ "${1:-}" = deps ]; then
+  [ -n "$missing" ] || { say "all packages are already installed"; exit 0; }
+  say "installing:$missing"; brew install $missing; say "done. Now run: ./scripts/build.sh"; exit 0
+fi
+[ -z "$missing" ] || die "some packages are missing:$missing
+Run this first: ./scripts/build.sh deps"
+WINE_UNIX="$CX/lib/wine/aarch64-unix"
+[ -f "$WINE_UNIX/ntdll.so" ] || WINE_UNIX="$NP/runners/crossover-$TESTED-fex/CrossOver/lib/wine/aarch64-unix"
+[ -f "$WINE_UNIX/ntdll.so" ] || die "CrossOver Preview (ARM64) was not found at $CX
+Put it in Applications, or set NEO_CROSSOVER to its SharedSupport/CrossOver folder"
+free=$(df -g "$WORK" | awk 'NR==2 {print $4}')
+[ "$free" -ge 10 ] || die "only $free GB of disk space is free, 10 GB is needed"
+trap 'echo "error: the build stopped at: ${part:-start}. Please report it with the last 30 lines above: https://github.com/G1G221/NeoGameRunner/issues" >&2' ERR
 export PATH="$BREW/opt/bison/bin:$BREW/opt/llvm/bin:$BREW/bin:$PATH"
 
 fetch() {   # fetch <url> <sha256> <file>
@@ -79,8 +98,7 @@ build_dxvk() {
 
 build_dxmt() {
   say "DXMT 0.81 with the Metal 4 layer (Direct3D 10 and 11)"
-  W="$CX/lib/wine/aarch64-unix"; [ -f "$W/ntdll.so" ] || W="$NP/runners/crossover-$TESTED-fex/CrossOver/lib/wine/aarch64-unix"
-  [ -f "$W/ntdll.so" ] || die "CrossOver Preview (ARM64) not found: set NEO_CROSSOVER"
+  W=$WINE_UNIX
   if [ -n "${NEO_DXMT_DIR:-}" ]; then d=$NEO_DXMT_DIR
   else fetch "$DXMT_URL" $DXMT_SHA "$WORK/dxmt.tar.gz"; rm -rf "$WORK/dxmt"; mkdir "$WORK/dxmt"; tar xzf "$WORK/dxmt.tar.gz" -C "$WORK/dxmt" --strip-components 1; d=$WORK/dxmt; fi
   o=$OUT/dxmt; rm -rf "$o"; mkdir -p "$o"/{aarch64-unix,i386-windows,aarch64-windows}

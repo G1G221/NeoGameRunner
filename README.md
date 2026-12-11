@@ -46,29 +46,31 @@ You can install both.
 
 ## Install
 
-You need about 10 GB of free space and an hour, mostly waiting.
+You need about 10 GB of free space and half an hour, mostly downloading tools. The build itself took 4 minutes on our Mac.
 
 **1. CrossOver Preview.** Get the ARM64 build from CodeWeavers' Preview Center ([what it is](https://www.codeweavers.com/blog/mjohnson/2026/7/31/crossover-preview-the-right-to-bear-arm64-on-mac)) and put it in Applications. You need your own licence; CrossOver is not included here.
 
-**2. Tools.** Install [Homebrew](https://brew.sh), then run in Terminal:
-
-```bash
-brew install bison cmake glslang libclc llvm meson mingw-w64 ninja pkgconf python@3.15 spirv-headers spirv-llvm-translator spirv-tools vulkan-headers vulkan-loader
-```
-
-Keep these installed: the driver uses `spirv-tools` while games run.
-
-**3. This project.** Press **Code → Download ZIP** above and unpack it, or:
+**2. This project.** Press **Code → Download ZIP** above and unpack it, or:
 
 ```bash
 git clone https://github.com/G1G221/NeoGameRunner.git
 ```
 
-**4. Build.** In the project's folder:
+**3. Tools.** Install [Homebrew](https://brew.sh), then in the project's folder:
+
+```bash
+./scripts/build.sh deps
+```
+
+It installs only what is missing. Keep it installed: the driver uses `spirv-tools` while games run.
+
+**4. Build.**
 
 ```bash
 ./scripts/build.sh
 ```
+
+If something is missing, it says what and stops before it starts.
 
 Now do A or B.
 
@@ -134,6 +136,10 @@ What we saw while playing, not a benchmark.
 | Call of Duty: Black Ops II | A, DXMT | 60 |
 | Counter-Strike 2, online Wingman | B, DXMT Metal 4 | about 70, with an occasional hitch |
 | Team Fortress 2 | B, DXVK | 80–90 |
+
+## Help wanted: other Macs
+
+All of this was tested on one MacBook Neo. If you have an M1 to M5 or another Neo, please [send your result](https://github.com/G1G221/NeoGameRunner/issues/new/choose): Mac, macOS, game, fps, what broke. "It works" and "it doesn't even build" both help.
 
 ## Uninstall
 
