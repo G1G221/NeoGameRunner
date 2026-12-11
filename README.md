@@ -2,6 +2,17 @@
 
 **Windows games on the MacBook Neo, with no Rosetta.** [Русская версия](README.ru.md)
 
+[![Counter-Strike 2, warm-up: 119 fps](docs/screenshots/cs2.jpg)](docs/screenshots/cs2.jpg)
+
+Counter-Strike 2, warm-up: 119 fps
+
+| | |
+|---|---|
+| [![S.T.A.L.K.E.R.: 282 fps](docs/screenshots/stalker.jpg)](docs/screenshots/stalker.jpg)<br>S.T.A.L.K.E.R.: 282 fps | [![Black Ops II, cutscene: 162 fps](docs/screenshots/black-ops-2.jpg)](docs/screenshots/black-ops-2.jpg)<br>Black Ops II, cutscene: 162 fps |
+| [![Team Fortress 2, setup time: 163 fps](docs/screenshots/tf2.jpg)](docs/screenshots/tf2.jpg)<br>Team Fortress 2, setup time: 163 fps | [![Black Ops, zombies: 90 fps](docs/screenshots/black-ops.jpg)](docs/screenshots/black-ops.jpg)<br>Black Ops, zombies: 90 fps |
+
+MacBook Neo, 1408×881, Apple's own fps counter. Each picture is one quiet moment; for real play see [Measured on our Mac](#measured-on-our-mac).
+
 **DirectX 1 to 12, Vulkan and OpenGL.** NeoGameRunner brings faster graphics drivers to CrossOver Preview (ARM64) on Apple Silicon and picks the path for each game:
 
 | Game uses | Path with NotProton | Checked |
