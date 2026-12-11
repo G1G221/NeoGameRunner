@@ -28,5 +28,10 @@ for v in "" -x64; do
 done
 say "neogamectl"
 rm -rf "$REPO/notproton/resources"; mkdir -p "$REPO/notproton/resources/plugins"; cp -R "$OUT/plugins/" "$REPO/notproton/resources/plugins/"
+for p in ddraw d3d8; do   # 32-bit only; NotProton wants a 64-bit file too, so it gets CrossOver's own
+  [ -d "$OUT/old/neo-$p" ] || continue
+  d="$REPO/notproton/resources/variants/neo-$p"; mkdir -p "$d/aarch64-windows"; cp -R "$OUT/old/neo-$p/" "$d/"
+  cp "$RUNNER/lib/wine/aarch64-windows/$p.dll" "$d/aarch64-windows/"
+done
 python3 "$REPO/notproton/neogamectl" install
 python3 "$REPO/notproton/neogamectl" steam

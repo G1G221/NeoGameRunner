@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds everything into out/. Downloads the sources of Mesa, DXVK and the dxvk-async patch, and the official DXMT release.
 #   ./scripts/build.sh                 everything
-#   ./scripts/build.sh kosmickrisp     one part: kosmickrisp, shim, dxvk, dxmt, tools
+#   ./scripts/build.sh kosmickrisp     one part: kosmickrisp, shim, dxvk, dxmt, old (DirectDraw and DirectX 8), tools
+#   ./scripts/build.sh vkd3d           only on request: the spare DirectX 12 path (vkd3d-proton), for NotProton
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 need_neo_mac
@@ -95,11 +96,41 @@ build_dxmt() {
     -framework Foundation -framework Metal -framework MetalFX -framework QuartzCore
 }
 
+build_old() {
+  say "cnc-ddraw (DirectDraw) and d3d8to9 (DirectX 8)"
+  checkout "${NEO_CNC_REPO:-https://github.com/FunkyFr3sh/cnc-ddraw.git}" 279a057ee7e1e4d584b56141c014ab01f3c6ee6d "$WORK/cnc-ddraw"
+  checkout "${NEO_D3D8_REPO:-https://github.com/crosire/d3d8to9.git}" 3017d01f15d6f6918886fa2bcaea869cf8987341 "$WORK/d3d8to9"
+  mkdir -p "$OUT"/old/{neo-ddraw,neo-d3d8}/i386-windows
+  ( cd "$WORK/cnc-ddraw"; make -j4 >/dev/null 2>"$WORK/cnc-ddraw.log" || { cat "$WORK/cnc-ddraw.log"; exit 1; }; cp ddraw.dll "$OUT/old/neo-ddraw/i386-windows/" )
+  ( cd "$WORK/d3d8to9"
+    i686-w64-mingw32-g++ -O2 -std=c++17 -w -DD3D8TO9NOLOG -shared -static -s -Isource -Ires -o d3d8.dll source/*.cpp res/d3d8.def -Wl,--enable-stdcall-fixup -ld3d9 -lgdi32
+    cp d3d8.dll "$OUT/old/neo-d3d8/i386-windows/" )
+  for f in "$OUT"/old/*/*/*.dll; do python3 -I "$REPO/scripts/mark-builtin.py" "$f"; done
+}
+
+build_vkd3d() {
+  say "vkd3d-proton 3.0 (Direct3D 12, experimental) and the dxgi.dll it needs"
+  checkout https://github.com/HansKristian-Work/vkd3d-proton.git 6d97b022a1c501b8574a2dd5d9e0446c83055043 "$WORK/vkd3d-proton"
+  git -C "$WORK/vkd3d-proton" submodule update -q --init --recursive --depth 1
+  git -C "$WORK/vkd3d-proton" apply "$REPO/patches/vkd3d-proton/vkd3d-proton-3.0-neogamerunner.patch"
+  checkout https://github.com/doitsujin/dxvk.git 9d6f54a1ade20d1d27dd421024717a636f3d8c68 "$WORK/dxvk2"
+  git -C "$WORK/dxvk2" submodule update -q --init --recursive --depth 1
+  p="$OUT/plugins/NOTPROTON_NEO_VKD3D"; mkdir -p "$p"
+  ( cd "$WORK/vkd3d-proton"
+    [ -f build/build.ninja ] || meson setup --cross-file build-win64.txt --buildtype release -Denable_tests=false -Denable_extras=false build >/dev/null
+    ninja -C build
+    for f in d3d12 d3d12core; do x86_64-w64-mingw32-strip -o "$p/$f.dll" "$(find build/libs -name $f.dll | head -1)"; done
+    cd "$WORK/dxvk2"
+    [ -f build/build.ninja ] || meson setup --cross-file build-win64.txt --buildtype release build >/dev/null
+    ninja -C build src/dxgi/dxgi.dll
+    x86_64-w64-mingw32-strip -o "$p/dxgi.dll" build/src/dxgi/dxgi.dll )
+}
+
 build_tools() {
   say "gamescreen"
   mkdir -p "$OUT/bin"; swiftc -O "$REPO/src/gamescreen/gamescreen.swift" -o "$OUT/bin/gamescreen"
 }
 
-[ $# -gt 0 ] || set -- kosmickrisp shim dxvk dxmt tools
-for part; do case $part in kosmickrisp|shim|dxvk|dxmt|tools) "build_$part" ;; *) die "unknown part: $part" ;; esac; done
+[ $# -gt 0 ] || set -- kosmickrisp shim dxvk dxmt old tools
+for part; do case $part in kosmickrisp|shim|dxvk|dxmt|old|vkd3d|tools) "build_$part" ;; *) die "unknown part: $part" ;; esac; done
 say "done: $OUT"

@@ -2,12 +2,27 @@
 
 **Игры для Windows на MacBook Neo, без Rosetta.** [English](README.md)
 
-NeoGameRunner добавляет в CrossOver Preview (ARM64) на Apple Silicon более быструю графику:
+**DirectX с 1 по 12, Vulkan и OpenGL.** NeoGameRunner добавляет в CrossOver Preview (ARM64) на Apple Silicon более быструю графику и сам выбирает путь для каждой игры:
 
-| Игра использует | Путь | Что мы изменили |
+| Игра использует | Путь в варианте NotProton | Проверено |
 |---|---|---|
-| Direct3D 9 | DXVK → KosmicKrisp → Metal | DXVK собирает шейдеры в фоне и показывает прогресс. KosmicKrisp (Vulkan-драйвер из Mesa) получил каркасный режим, который нужен DXVK, кэш шейдеров на диске и прямой вывод на экран (Direct) |
-| Direct3D 10, 11 | DXMT → Metal 4 | наш слой переводит DXMT 0.81 на Metal 4 и освобождает память шейдеров: в CS2 было 7,1 ГБ, стало 5,3 ГБ |
+| DirectDraw (DirectX 1–7, 2D) | cnc-ddraw → DXVK → KosmicKrisp → Metal | да, 82 fps |
+| Direct3D 3–7 | Wine → OpenGL → Metal | да (Direct3D 7), 58 fps |
+| DirectX 8 | d3d8to9 → DXVK → KosmicKrisp → Metal | да, 86 fps |
+| DirectX 9 | **наш DXVK** → **наш KosmicKrisp** → Metal | да, и в играх |
+| DirectX 10, 11 | DXMT → Metal или **наш слой Metal 4** | да, и в играх |
+| DirectX 12 | vkd3d из CrossOver → KosmicKrisp → Metal | да, уровень 11_0, 120 fps |
+| DirectX 12, запасной | vkd3d-proton → KosmicKrisp → Metal | да, уровень 11_1, экспериментально |
+| Vulkan | KosmicKrisp → Metal | да, запускается |
+| OpenGL | OpenGL от Apple | да, 80 fps |
+
+«Проверено» значит, что маленькая тестовая программа рисовала кадры; её fps ничего не говорит об играх. DirectX 9–11 проверены и в настоящих играх. В варианте CrossOver наши только DirectX 9, 10 и 11; для старых версий и DirectX 12 там работает то, что есть в CrossOver, и мы это не проверяли.
+
+Что мы изменили:
+
+- **DXVK** собирает шейдеры в фоне и показывает прогресс.
+- **KosmicKrisp** (Vulkan-драйвер из Mesa) получил каркасный режим, который нужен DXVK, кэш шейдеров на диске и прямой вывод на экран (Direct).
+- **DXMT** работает на Metal 4 и освобождает память шейдеров: в CS2 было 7,1 ГБ, стало 5,3 ГБ.
 
 Это не готовая программа, а набор патчей, скриптов сборки и запуска. Проверено на **одном** маке: MacBook Neo, A18 Pro, 8 ГБ, macOS 27.2, CrossOver Preview 27.0.0.41073. На других маках и сборках может не заработать.
 
@@ -69,6 +84,8 @@ git clone https://github.com/G1G221/NeoGameRunner.git
 
 Ещё команды: `./notproton/neogamectl list` покажет игры и их графику, `scan <appid>` — почему выбрана такая, `set <appid> dxvk` — выбрать вручную.
 
+Запасной путь для DirectX 12 ставится по желанию: перед шагом 2 выполни `./scripts/build.sh vkd3d`, потом выбери **NeoGameRunner (vkd3d-proton — FEX)**.
+
 ### B. CrossOver
 
 1. Выполни:
@@ -108,14 +125,14 @@ git clone https://github.com/G1G221/NeoGameRunner.git
 
 ## Замеры на нашем маке
 
-По одному прогону, это не бенчмарк.
+То, что мы видели в игре, это не бенчмарк.
 
 | Игра | Путь | FPS |
 |---|---|---|
-| S.T.A.L.K.E.R.: Тень Чернобыля | A, DXVK | около 110 при загрузке сейва |
+| S.T.A.L.K.E.R.: Тень Чернобыля, минимальные настройки, родное разрешение | A, DXVK | около 300 |
 | Call of Duty: Black Ops | A, DXVK | 65–113 в первую минуту |
 | Call of Duty: Black Ops II | A, DXMT | 60 |
-| Counter-Strike 2, с ботами | A, DXMT Metal 4 | 57–60 (vsync) |
+| Counter-Strike 2, онлайн, «Напарники» (Wingman) | B, DXMT Metal 4 | около 70, иногда подлагивает |
 | Team Fortress 2 | B, DXVK | 80–90 |
 
 ## Удаление

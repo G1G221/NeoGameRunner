@@ -1,0 +1,24 @@
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+index 98b1a9c..24955ec 100644
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -2881,8 +2881,7 @@ static HRESULT vkd3d_init_device_caps(struct d3d12_device *device,
+ 
+     if (!physical_device_info->xfb_properties.transformFeedbackQueries)
+     {
+-        ERR("Lacking support for transform feedback.\n");
+-        return E_INVALIDARG;
++        WARN("No transform feedback on this GPU driver, stream output will not work.\n");
+     }
+ 
+     single_storage_texel =
+@@ -2896,8 +2895,7 @@ static HRESULT vkd3d_init_device_caps(struct d3d12_device *device,
+ 
+     if (!single_storage_texel || !single_uniform_texel)
+     {
+-        ERR("Lacking support for single texel alignment.\n");
+-        return E_INVALIDARG;
++        WARN("No single texel alignment on this GPU driver, some typed buffers may be wrong.\n");
+     }
+ 
+     /* Disable unused Vulkan features. The following features need to remain enabled

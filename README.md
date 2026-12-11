@@ -2,12 +2,27 @@
 
 **Windows games on the MacBook Neo, with no Rosetta.** [Русская версия](README.ru.md)
 
-NeoGameRunner adds faster graphics drivers to CrossOver Preview (ARM64) on Apple Silicon:
+**DirectX 1 to 12, Vulkan and OpenGL.** NeoGameRunner brings faster graphics drivers to CrossOver Preview (ARM64) on Apple Silicon and picks the path for each game:
 
-| Game uses | Path | What we change |
+| Game uses | Path with NotProton | Checked |
 |---|---|---|
-| Direct3D 9 | DXVK → KosmicKrisp → Metal | DXVK compiles shaders in the background and shows progress. KosmicKrisp, Mesa's Vulkan driver, gets wireframe mode (DXVK needs it), a shader cache on disk and Direct display output |
-| Direct3D 10, 11 | DXMT → Metal 4 | our own layer moves DXMT 0.81 to Metal 4 and frees shader memory: 7.1 GB → 5.3 GB in CS2 |
+| DirectDraw (DirectX 1–7, 2D) | cnc-ddraw → DXVK → KosmicKrisp → Metal | yes, 82 fps |
+| Direct3D 3–7 | Wine → OpenGL → Metal | yes (Direct3D 7), 58 fps |
+| DirectX 8 | d3d8to9 → DXVK → KosmicKrisp → Metal | yes, 86 fps |
+| DirectX 9 | **our DXVK** → **our KosmicKrisp** → Metal | yes, and in games |
+| DirectX 10, 11 | DXMT → Metal, or **our Metal 4 layer** | yes, and in games |
+| DirectX 12 | CrossOver's vkd3d → KosmicKrisp → Metal | yes, feature level 11_0, 120 fps |
+| DirectX 12, spare | vkd3d-proton → KosmicKrisp → Metal | yes, feature level 11_1, experimental |
+| Vulkan | KosmicKrisp → Metal | yes, it starts |
+| OpenGL | Apple OpenGL | yes, 80 fps |
+
+"Checked" means a small test program drew frames; its fps says nothing about games. DirectX 9 to 11 were also played in real games. The CrossOver route has our DirectX 9, 10 and 11; older versions and DirectX 12 use what CrossOver has, and we have not tested them there.
+
+What we changed:
+
+- **DXVK** compiles shaders in the background and shows progress.
+- **KosmicKrisp**, Mesa's Vulkan driver, gets wireframe mode (DXVK needs it), a shader cache on disk and Direct display output.
+- **DXMT** runs on Metal 4 and frees shader memory: 7.1 GB → 5.3 GB in CS2.
 
 Nothing here is a finished app. It is a set of patches, build scripts and launchers, tested on **one** Mac: MacBook Neo, A18 Pro, 8 GB, macOS 27.2, CrossOver Preview 27.0.0.41073. On other Macs and builds it may not work.
 
@@ -69,6 +84,8 @@ Now do A or B.
 
 Extra commands: `./notproton/neogamectl list` shows your games and their paths, `scan <appid>` shows why, `set <appid> dxvk` picks by hand.
 
+The spare DirectX 12 path is optional: run `./scripts/build.sh vkd3d` before step 2, then choose **NeoGameRunner (vkd3d-proton — FEX)**.
+
 ### B. CrossOver
 
 1. Run:
@@ -108,14 +125,14 @@ Don't delete the shader caches: without them games stutter until everything is c
 
 ## Measured on our Mac
 
-Single runs, not a benchmark.
+What we saw while playing, not a benchmark.
 
 | Game | Path | FPS |
 |---|---|---|
-| S.T.A.L.K.E.R.: Shadow of Chernobyl | A, DXVK | about 110 while loading a save |
+| S.T.A.L.K.E.R.: Shadow of Chernobyl, minimum settings, native resolution | A, DXVK | about 300 |
 | Call of Duty: Black Ops | A, DXVK | 65–113 in the first minute |
 | Call of Duty: Black Ops II | A, DXMT | 60 |
-| Counter-Strike 2, offline with bots | A, DXMT Metal 4 | 57–60 (vsync) |
+| Counter-Strike 2, online Wingman | B, DXMT Metal 4 | about 70, with an occasional hitch |
 | Team Fortress 2 | B, DXVK | 80–90 |
 
 ## Uninstall
